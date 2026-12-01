@@ -11,7 +11,7 @@ class checkbox : public item {
     clickfunction on_click;
     public:
     // rule of 5
-    checkbox (std::string text, clickfunction click, bool enabled = false) {
+    checkbox (std::string text, clickfunction click, bool enabled = true) {
         this->text = text;
         this->enabled = enabled;
     }
@@ -34,7 +34,7 @@ class checkbox : public item {
         return *this;
     }
     void render () override {
-        if (ImGui::Checkbox("Enable Feature", &enabled)) {
+        if (ImGui::Checkbox(this->text.c_str(), &enabled)) {
             clickfunction();
         }
     }

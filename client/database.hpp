@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -7,92 +8,60 @@
 class game {
     private:
     public:
-    std::filesystem::path folder_path;
+    bool single_file;
     std::filesystem::path executable;
     std::string name;
-    std::string launch_options;
-    std::string program_to_run;
-    // rule of 5
+    std::string pre_executable_command;
+    std::string post_executable_command;
     game (
-        std::filesystem::path folder_path,
+        bool single_file,
         std::filesystem::path executable,
         std::string name,
-        std::string launch_options = {},
-        std::string program_to_run = {}
+        std::string post_executable_command = {},
+        std::string pre_executable_command = {}
     ) {
-        this->folder_path = folder_path;
+        this->single_file = single_file;
         this->executable = executable;
         this->name = name;
-        this->launch_options = launch_options;
-        this->program_to_run = program_to_run;
+        this->post_executable_command = post_executable_command;
+        this->pre_executable_command = pre_executable_command;
     }
-    game (const game& g) {
-        this->folder_path = g.folder_path;
-        this->executable = g.executable;
-        this->name = g.name;
-        this->launch_options = g.launch_options;
-        this->program_to_run = g.program_to_run;
+    virtual ~game () = default;
+    virtual std::vector<uint8_t> serialize ();
+};
+
+class game_blob : public game {
+    public:
+    using game::game;
+    game_blob (
+        bool single_file,
+        std::filesystem::path executable,
+        std::string name,
+        std::string post_executable_command = {},
+        std::string pre_executable_command = {}
+    ) : game(single_file, executable, name, post_executable_command, pre_executable_command) {
     }
-    game& operator=(const game& g) {
-        this->folder_path = g.folder_path;
-        this->executable = g.executable;
-        this->name = g.name;
-        this->launch_options = g.launch_options;
-        this->program_to_run = g.program_to_run;
-        return *this;
-    }
-    game (game&& g) {
-        this->folder_path = std::move(g.folder_path);
-        this->executable = std::move(g.executable);
-        this->name = std::move(g.name);
-        this->launch_options = std::move(g.launch_options);
-        this->program_to_run = std::move(g.program_to_run);
-    }
-    game& operator=(game&& g) {
-        this->folder_path = std::move(g.folder_path);
-        this->executable = std::move(g.executable);
-        this->name = std::move(g.name);
-        this->launch_options = std::move(g.launch_options);
-        this->program_to_run = std::move(g.program_to_run);
-        return *this;
-    }
+    std::vector<std::pair<std::string, size_t>> files;
+    std::vector<uint8_t> data;
+    std::vector<uint8_t> serialize () override;
 };
 
 class category {
     private:
-    std::unordered_map<std::string, game> games;
+    std::unordered_map<std::string, game*> games;
     std::string name;
     public:
     category (std::string name) {
         this->name = name;
     }
     ~category () = default;
-    // rule of 5
-    category (const category& c) {
-        this->games = c.games;
-        this->name = c.name;
-    }
-    category& operator=(const category& c) {
-        this->games = c.games;
-        this->name = c.name;
-        return *this;
-    }
-    category (category&& c) {
-        this->games = std::move(c.games);
-        this->name = std::move(c.name);
-    }
-    category& operator=(category&& c) {
-        this->games = std::move(c.games);
-        this->name = std::move(c.name);
-        return *this;
-    }
-    std::string getName () {
+    std::string getName () const {
         return name;
     }
-    void addGame (game game);
+    void addGame (game* game);
     void removeGame (std::string name);
-    std::vector<game> getGames();
-    bool gameExists (std::string name);
+    std::vector<game*> getGames() const;
+    bool gameExists (std::string name) const;
 };
 
 // singleton
@@ -104,10 +73,19 @@ class game_db {
     game_db (game_db&& c) = delete;
     game_db& operator=(game_db&& c) = delete;
 
-    std::vector<game> games;
+    std::vector<std::unique_ptr<game>> games;
     std::vector<category> categories;
-    void removeFromCategories (game game);
-    void assignCategories (const game& game, const std::vector<bool>& selected);
+    void removeFromCategories (const game& game);
+    void assignCategories (game* game, const std::vector<bool>& selected);
+    void save(std::string file_name);
+    void addGameBlob (
+        bool single_file,
+        std::filesystem::path executable,
+        std::string name,
+        std::string post_executable_command,
+        std::string pre_executable_command,
+        std::vector<std::string> categories
+        );
     public:
     static game_db& instance () {
         static game_db cur_p;
@@ -115,30 +93,30 @@ class game_db {
     }
     void load ();
     void save ();
-    std::vector<game>& get_games () {
+    const std::vector<std::unique_ptr<game>>& get_games () const {
         return games;
     }
-    std::vector<category>& get_categories () {
+    const std::vector<category>& get_categories () const {
         return categories;
     }
     void addGame (
-        std::filesystem::path folder_path,
+        bool single_file,
         std::filesystem::path executable,
         std::string name,
-        std::string launch_options,
-        std::string program_to_run,
+        std::string post_executable_command,
+        std::string pre_executable_command,
         const std::vector<bool>& selected
     );
     void addCategory (std::string name);
     void removeCategory (std::string name);
     void editGame (std::string old_name, game updated_game, const std::vector<bool>& selected);
     void removeGame (std::string name);
-    std::vector<std::string> getCategories (game game);
-    std::vector<std::string> getCategoryNames ();
-    void addGameToCategory (std::string category_name, game game);
-    void removeGameFromCategory (std::string category_name, game game);
-    std::vector<category>& getCategories () {
+    std::vector<std::string> getCategories (const game& game) const;
+    std::vector<std::string> getCategoryNames () const;
+    void addGameToCategory (std::string category_name, game* game);
+    void removeGameFromCategory (std::string category_name, const game& game);
+    const std::vector<category>& getCategories () const {
         return categories;
     }
-    static void exportGameList (std::vector<game> games);
+    static void exportPack (const std::vector<game*>& games, std::vector<category> categories);
 };

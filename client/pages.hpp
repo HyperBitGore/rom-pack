@@ -5,7 +5,7 @@
 
 class pages {
     public:
-    static std::unique_ptr<elements> constructGameDetailsPage (game game);
+    static std::unique_ptr<elements> constructGameDetailsPage (game* game);
     static std::unique_ptr<elements> constructGameListPage ();
     static std::unique_ptr<elements> constructExportGamesPage (); // TODO
 };

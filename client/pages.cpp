@@ -37,9 +37,10 @@ static void render_category_dropdown (std::vector<bool>& selected) {
 }
 
 class game_add_popup final : public item {
+    bool single_file = true;
     char name[256]{};
-    char launch_options[1024]{};
-    char launch_executable[1024]{};
+    char post_executable_command[1024]{};
+    char pre_executable_command[1024]{};
     std::vector<bool> selected_categories;
 public:
     void render () override {
@@ -48,22 +49,33 @@ public:
         }
 
         ImGui::InputText("Name", name, sizeof(name));
-        ImGui::InputText("Launch options", launch_options, sizeof(launch_options));
-        ImGui::InputText("Launch Executable", launch_executable, sizeof(launch_executable));
+        ImGui::InputText("Post-executable command", post_executable_command, sizeof(post_executable_command));
+        ImGui::InputText("Pre-executable command", pre_executable_command, sizeof(pre_executable_command));
+        ImGui::Checkbox("Single file", &single_file);
         if (ImGui::IsWindowAppearing()) {
             selected_categories.clear();
         }
         render_category_dropdown(selected_categories);
-        if (ImGui::Button("Choose executable") && name[0] != '\0') {
-            auto selection = pfd::open_file("Pick a game executable", ".").result();
-            if (!selection.empty()) {
-                std::filesystem::path file_path(selection[0]);
+        if (ImGui::Button(single_file ? "Choose file" : "Choose folder") && name[0] != '\0') {
+            std::filesystem::path selected_path;
+            if (single_file) {
+                auto selection = pfd::open_file("Pick a game executable", ".").result();
+                if (!selection.empty()) {
+                    selected_path = selection[0];
+                }
+            } else {
+                auto selection = pfd::select_folder("Pick a game folder", ".").result();
+                if (!selection.empty()) {
+                    selected_path = selection;
+                }
+            }
+            if (!selected_path.empty()) {
                 game_db::instance().addGame(
-                    file_path.parent_path(),
-                    file_path.filename(),
+                    single_file,
+                    selected_path,
                     name,
-                    launch_options,
-                    launch_executable,
+                    post_executable_command,
+                    pre_executable_command,
                     selected_categories
                 );
                 ImGui::CloseCurrentPopup();
@@ -80,28 +92,30 @@ public:
 };
 
 class game_edit_popup final : public item {
-    game original;
-    std::filesystem::path game_path;
+    game* original;
+    bool single_file;
+    std::filesystem::path executable;
     char name[256]{};
-    char launch_options[1024]{};
-    char launch_executable[1024]{};
+    char post_executable_command[1024]{};
+    char pre_executable_command[1024]{};
     std::vector<bool> selected_categories;
 public:
-    explicit game_edit_popup (game original)
-        : original{std::move(original)},
-          game_path{this->original.folder_path / this->original.executable} {
-        std::snprintf(name, sizeof(name), "%s", this->original.name.c_str());
+    explicit game_edit_popup (game* original)
+        : original{original},
+          single_file{this->original->single_file},
+          executable{this->original->executable} {
+        std::snprintf(name, sizeof(name), "%s", this->original->name.c_str());
         std::snprintf(
-            launch_options,
-            sizeof(launch_options),
+            post_executable_command,
+            sizeof(post_executable_command),
             "%s",
-            this->original.launch_options.c_str()
+            this->original->post_executable_command.c_str()
         );
         std::snprintf(
-            launch_executable,
-            sizeof(launch_executable),
+            pre_executable_command,
+            sizeof(pre_executable_command),
             "%s",
-            this->original.program_to_run.c_str()
+            this->original->pre_executable_command.c_str()
         );
     }
 
@@ -111,33 +125,41 @@ public:
         }
 
         ImGui::InputText("Name", name, sizeof(name));
-        ImGui::InputText("Launch options", launch_options, sizeof(launch_options));
-        ImGui::InputText("Launch Executable", launch_executable, sizeof(launch_executable));
+        ImGui::InputText("Post-executable command", post_executable_command, sizeof(post_executable_command));
+        ImGui::InputText("Pre-executable command", pre_executable_command, sizeof(pre_executable_command));
+        ImGui::Checkbox("Single file", &single_file);
         if (ImGui::IsWindowAppearing()) {
             selected_categories.clear();
             for (auto& category : game_db::instance().getCategories()) {
-                selected_categories.push_back(category.gameExists(original.name));
+                selected_categories.push_back(category.gameExists(original->name));
             }
         }
         render_category_dropdown(selected_categories);
-        if (ImGui::Button("Choose executable")) {
-            auto selection = pfd::open_file("Pick a game executable", ".").result();
-            if (!selection.empty()) {
-                game_path = selection[0];
+        if (ImGui::Button(single_file ? "Choose file" : "Choose folder")) {
+            if (single_file) {
+                auto selection = pfd::open_file("Pick a game executable", ".").result();
+                if (!selection.empty()) {
+                    executable = selection[0];
+                }
+            } else {
+                auto selection = pfd::select_folder("Pick a game folder", ".").result();
+                if (!selection.empty()) {
+                    executable = selection;
+                }
             }
         }
         ImGui::SameLine();
         if (ImGui::Button("Save") && name[0] != '\0') {
             game updated{
-                game_path.parent_path(),
-                game_path.filename(),
+                single_file,
+                executable,
                 name,
-                launch_options,
-                launch_executable
+                post_executable_command,
+                pre_executable_command
             };
-            game_db::instance().editGame(original.name, updated, selected_categories);
+            game_db::instance().editGame(original->name, updated, selected_categories);
             ImGui::CloseCurrentPopup();
-            current_page::instance().set_page(pages::constructGameDetailsPage(updated));
+            current_page::instance().set_page(pages::constructGameDetailsPage(original));
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel")) {
@@ -175,7 +197,7 @@ public:
 using click_handler = std::function<bool()>;
 
 class game_list final : public item {
-    std::vector<std::pair<std::string, std::vector<game>>> sections;
+    std::vector<std::pair<std::string, std::vector<game*>>> sections;
 
 public:
     game_list () {
@@ -183,10 +205,10 @@ public:
         for (auto& category : db.getCategories()) {
             sections.emplace_back(category.getName(), category.getGames());
         }
-        std::vector<game> uncategorized;
+        std::vector<game*> uncategorized;
         for (const auto& entry : db.get_games()) {
-            if (db.getCategories(entry).empty()) {
-                uncategorized.push_back(entry);
+            if (db.getCategories(*entry).empty()) {
+                uncategorized.push_back(entry.get());
             }
         }
         if (!uncategorized.empty()) {
@@ -226,17 +248,17 @@ public:
             ImGui::PushID(section_id++);
             if (!games.empty() && ImGui::BeginTable("Games", columns, ImGuiTableFlags_SizingStretchSame)) {
                 int game_id = 0;
-                for (const auto& entry : games) {
+                for (game* entry : games) {
                     ImGui::TableNextColumn();
                     ImGui::PushID(game_id++);
-                    const std::string label = entry.name + "###game";
+                    const std::string label = entry->name + "###game";
                     if (ImGui::Button(label.c_str(), {-1.0f, 52.0f})) {
                         current_page::instance().set_page(pages::constructGameDetailsPage(entry));
                     }
                     if (ImGui::CalcTextSize(label.c_str(), nullptr, true).x +
                         2 * ImGui::GetStyle().FramePadding.x > ImGui::GetItemRectSize().x &&
                         ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
-                        ImGui::SetTooltip("%s", entry.name.c_str());
+                        ImGui::SetTooltip("%s", entry->name.c_str());
                     }
                     ImGui::PopID();
                 }
@@ -255,7 +277,7 @@ std::unique_ptr<elements> pages::constructGameListPage () {
     return page;
 }
 
-std::unique_ptr<elements> pages::constructGameDetailsPage (game game) {
+std::unique_ptr<elements> pages::constructGameDetailsPage (game* game) {
     auto page = std::make_unique<elements>();
     const click_handler back_click = [] {
         current_page& current_page = current_page::instance();
@@ -263,11 +285,12 @@ std::unique_ptr<elements> pages::constructGameDetailsPage (game game) {
         return true;
     };
     const click_handler play_click = [game] {
-        std::string combined = game.folder_path.string() + "/" + game.executable.string();
-        if (!game.program_to_run.empty()) {
-            combined = game.program_to_run + " \"" + combined + "\"" + " " + game.launch_options;
-        } else if (!game.launch_options.empty()) {
-            combined = combined + " " + game.launch_options;
+        std::string combined = game->executable.string();
+        if (!game->pre_executable_command.empty()) {
+            combined = game->pre_executable_command + " \"" + combined + "\"";
+        }
+        if (!game->post_executable_command.empty()) {
+            combined += " " + game->post_executable_command;
         }
         std::system(combined.c_str());
         return true;
@@ -275,7 +298,7 @@ std::unique_ptr<elements> pages::constructGameDetailsPage (game game) {
     
     const click_handler delete_click = [game] {
         game_db& instance = game_db::instance();
-        instance.removeGame(game.name);
+        instance.removeGame(game->name);
         current_page& current_page = current_page::instance();
         current_page.set_page(constructGameListPage());
         return true;
@@ -284,12 +307,12 @@ std::unique_ptr<elements> pages::constructGameDetailsPage (game game) {
         ImGui::OpenPopup("Edit Game");
         return true;
     };
-    page->addItem(std::make_unique<text>(game.name, 0.0f, 0.0f, 100.0f, 40.0f));
-    page->addItem(std::make_unique<text>(game.program_to_run, 0.0f, 0.0f, 100.0f, 40.0f));
-    page->addItem(std::make_unique<text>(game.folder_path / game.executable, 0.0f, 0.0f, 100.0f, 40.0f));
-    page->addItem(std::make_unique<text>(game.launch_options, 0.0f, 0.0f, 100.0f, 40.0f));
+    page->addItem(std::make_unique<text>(game->name, 0.0f, 0.0f, 100.0f, 40.0f));
+    page->addItem(std::make_unique<text>(game->pre_executable_command, 0.0f, 0.0f, 100.0f, 40.0f));
+    page->addItem(std::make_unique<text>(game->executable, 0.0f, 0.0f, 100.0f, 40.0f));
+    page->addItem(std::make_unique<text>(game->post_executable_command, 0.0f, 0.0f, 100.0f, 40.0f));
     game_db& instance = game_db::instance();
-    std::vector<std::string> cats = instance.getCategories(game);
+    std::vector<std::string> cats = instance.getCategories(*game);
     page->addItem(std::make_unique<text>("Categories", 0.0f, 0.0f, 100.0f, 40.0f));
     for (auto& i : cats) {
         page->addItem(std::make_unique<text>(i, 0.0f, 0.0f, 100.0f, 40.0f));
@@ -313,10 +336,13 @@ std::unique_ptr<elements> pages::constructGameDetailsPage (game game) {
 std::unique_ptr<elements> pages::constructExportGamesPage () {
     auto page = std::make_unique<elements>();
     game_db& instance = game_db::instance();
-    std::vector<game> games = instance.get_games();
+    std::vector<game*> games;
+    for (const auto& game : instance.get_games()) {
+        games.push_back(game.get());
+    }
     std::vector<std::string> names;
     for (auto& i : games) {
-        names.push_back(i.name);
+        names.push_back(i->name);
     }
     page->addItem(std::make_unique<checkboxlist>(0, 200, names), "list");
     const click_handler export_click = [p = page.get(), games] {
@@ -324,13 +350,13 @@ std::unique_ptr<elements> pages::constructExportGamesPage () {
         checkbox<click_handler>* ptr2 = reinterpret_cast<checkbox<click_handler>*>(p->getItem("enable-cats"));
         auto checked = list_ptr->getChecked();
         bool get_cats = ptr2->getEnabled();
-        std::vector<game> out;
+        std::vector<game*> out;
         for (size_t i = 0; i < checked.size(); i++) {
             if (checked[i]) {
                 out.push_back(games[i]);
             }
         }
-        game_db::exportGameList(games);
+        game_db::exportPack(out, {});
         current_page& current_page = current_page::instance();
         current_page.set_page(constructGameListPage());
         return true;
