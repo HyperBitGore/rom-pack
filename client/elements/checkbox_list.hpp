@@ -11,31 +11,42 @@ class checkboxlist : public item {
     std::vector<uint8_t> checked;
     float width;
     float height;
+    std::string id;
+    bool display = true;
     public:
     checkboxlist (
         float width,
         float height,
-        std::vector<std::string> items
+        std::vector<std::string> items,
+        std::string id,
+        bool display = true
     )
         : width{width},
           height{height},
-          items{items}
+          items{items},
+          display{display},
+          id{id}
           {
             for (auto& i : items) {
                 checked.push_back(0);
             }
           }
     void render () override {
-        if (ImGui::BeginChild("CheckboxList", ImVec2(width, height), ImGuiChildFlags_Borders)) {
-            for (int i = 0; i < items.size(); i++) {
-                ImGui::PushID(i); // Ensure a unique ID per row
-                ImGui::Checkbox(items[i].c_str(), (bool*)&checked[i]);
-                ImGui::PopID();
+        if (display) {
+            if (ImGui::BeginChild(this->id.c_str(), ImVec2(width, height), ImGuiChildFlags_Borders)) {
+                for (int i = 0; i < items.size(); i++) {
+                    ImGui::PushID(i); // Ensure a unique ID per row
+                    ImGui::Checkbox(items[i].c_str(), (bool*)&checked[i]);
+                    ImGui::PopID();
+                }
             }
+            ImGui::EndChild();
         }
-        ImGui::EndChild();
     }
     std::vector<uint8_t> getChecked() {
         return checked;
+    }
+    void setDisplay (bool display) {
+        this->display = display;
     }
 };

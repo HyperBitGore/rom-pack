@@ -177,13 +177,15 @@ void game_db::addGame (
     std::string pre_executable_command,
     const std::vector<bool>& selected
 ) {
-    games.emplace_back(std::make_unique<game>(
+    auto g = std::make_unique<game>(
         single_file,
         std::move(executable),
         std::move(name),
         std::move(post_executable_command),
         std::move(pre_executable_command)
-    ));
+    );
+    game_map.insert({g->name, g.get()});
+    games.emplace_back(std::move(g));
     assignCategories(games.back().get(), selected);
     save();
 }
@@ -208,14 +210,13 @@ void game_db::editGame (
     game updated_game,
     const std::vector<bool>& selected
 ) {
-    for (const auto& current : games) {
-        if (current->name == old_name) {
-            removeFromCategories(*current);
-            *current = std::move(updated_game);
-            assignCategories(current.get(), selected);
-            save();
-            return;
-        }
+    auto it = game_map.find(old_name);
+    if (it != game_map.end()) {
+        auto current = it->second;
+        removeFromCategories(*current);
+        *current = std::move(updated_game);
+        assignCategories(current, selected);
+        save();
     }
 }
 
@@ -244,10 +245,10 @@ void game_db::assignCategories (game* game, const std::vector<bool>& selected) {
     }
 }
 
-std::vector<std::string> game_db::getCategories (const game& game) const {
+std::vector<std::string> game_db::getCategories (const std::string game_name) const {
     std::vector<std::string> r;
     for (auto& i : categories) {
-        if (i.gameExists(game.name)) {
+        if (i.gameExists(game_name)) {
             r.push_back(i.getName());
         }
     }
@@ -388,15 +389,19 @@ void game_db::addGameBlob (
     }
 }
 
-// TODO categories
-// TODO user inputted name
-void game_db::exportPack (const std::vector<game*>& games,  std::vector<category> categories) {
+void game_db::exportPack (const std::vector<game*>& games,  std::vector<category> categories, const std::string pack_name) {
     game_db db;
     for (auto& i : categories) {
         db.addCategory(i.getName());
     }
     for (auto& i : games) {
         db.addGameBlob(i->single_file, i->executable, i->name, i->post_executable_command, i->pre_executable_command, {});
+        for (auto& j : categories) {
+            if (j.gameExists(i->name)) {
+                auto g = db.getGame(i->name);
+                db.addGameToCategory(j.getName(), i);
+            }
+        }
     }
-    db.save("fresh.pack");
+    db.save(pack_name);
 }

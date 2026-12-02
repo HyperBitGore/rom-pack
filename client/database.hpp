@@ -74,6 +74,7 @@ class game_db {
     game_db& operator=(game_db&& c) = delete;
 
     std::vector<std::unique_ptr<game>> games;
+    std::unordered_map<std::string, game*> game_map;
     std::vector<category> categories;
     void removeFromCategories (const game& game);
     void assignCategories (game* game, const std::vector<bool>& selected);
@@ -96,9 +97,6 @@ class game_db {
     const std::vector<std::unique_ptr<game>>& get_games () const {
         return games;
     }
-    const std::vector<category>& get_categories () const {
-        return categories;
-    }
     void addGame (
         bool single_file,
         std::filesystem::path executable,
@@ -111,12 +109,16 @@ class game_db {
     void removeCategory (std::string name);
     void editGame (std::string old_name, game updated_game, const std::vector<bool>& selected);
     void removeGame (std::string name);
-    std::vector<std::string> getCategories (const game& game) const;
+    std::vector<std::string> getCategories (const std::string game_name) const;
     std::vector<std::string> getCategoryNames () const;
     void addGameToCategory (std::string category_name, game* game);
     void removeGameFromCategory (std::string category_name, const game& game);
     const std::vector<category>& getCategories () const {
         return categories;
     }
-    static void exportPack (const std::vector<game*>& games, std::vector<category> categories);
+    game* getGame (std::string name) {
+        auto it = game_map.find(name);
+        return (it != game_map.end()) ? it->second : nullptr;
+    }
+    static void exportPack (const std::vector<game*>& games, std::vector<category> categories, const std::string pack_name);
 };

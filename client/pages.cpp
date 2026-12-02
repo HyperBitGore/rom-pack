@@ -207,7 +207,7 @@ public:
         }
         std::vector<game*> uncategorized;
         for (const auto& entry : db.get_games()) {
-            if (db.getCategories(*entry).empty()) {
+            if (db.getCategories(entry->name).empty()) {
                 uncategorized.push_back(entry.get());
             }
         }
@@ -312,7 +312,7 @@ std::unique_ptr<elements> pages::constructGameDetailsPage (game* game) {
     page->addItem(std::make_unique<text>(game->executable, 0.0f, 0.0f, 100.0f, 40.0f));
     page->addItem(std::make_unique<text>(game->post_executable_command, 0.0f, 0.0f, 100.0f, 40.0f));
     game_db& instance = game_db::instance();
-    std::vector<std::string> cats = instance.getCategories(*game);
+    std::vector<std::string> cats = instance.getCategories(game->name);
     page->addItem(std::make_unique<text>("Categories", 0.0f, 0.0f, 100.0f, 40.0f));
     for (auto& i : cats) {
         page->addItem(std::make_unique<text>(i, 0.0f, 0.0f, 100.0f, 40.0f));
@@ -344,30 +344,57 @@ std::unique_ptr<elements> pages::constructExportGamesPage () {
     for (auto& i : games) {
         names.push_back(i->name);
     }
-    page->addItem(std::make_unique<checkboxlist>(0, 200, names), "list");
-    const click_handler export_click = [p = page.get(), games] {
+    const click_handler export_click = [p = page.get(), games, in = &instance] {
         checkboxlist* list_ptr = reinterpret_cast<checkboxlist*>(p->getItem("list"));
         checkbox<click_handler>* ptr2 = reinterpret_cast<checkbox<click_handler>*>(p->getItem("enable-cats"));
+        checkboxlist* category_list_ptr = reinterpret_cast<checkboxlist*>(p->getItem("cat-list"));
         auto checked = list_ptr->getChecked();
         bool get_cats = ptr2->getEnabled();
+        auto checked_categories = category_list_ptr->getChecked();
         std::vector<game*> out;
         for (size_t i = 0; i < checked.size(); i++) {
             if (checked[i]) {
                 out.push_back(games[i]);
             }
         }
-        game_db::exportPack(out, {});
+        std::vector<category> selected_categories;
+        if (get_cats) {
+            const auto& categories = in->getCategories();
+            for (size_t i = 0; i < categories.size() && i < checked_categories.size(); ++i) {
+                if (!checked_categories[i]) {
+                    continue;
+                }
+                category selected{categories[i].getName()};
+                for (game* game : out) {
+                    if (categories[i].gameExists(game->name)) {
+                        selected.addGame(game);
+                    }
+                }
+                selected_categories.push_back(std::move(selected));
+            }
+        }
+        game_db::exportPack(out, std::move(selected_categories), "fresh.pack");
         current_page& current_page = current_page::instance();
         current_page.set_page(constructGameListPage());
         return true;
     };
-    const click_handler enable_categories = [] {
-
+    const click_handler enable_categories = [p = page.get()] {
+        static bool display_mode = false;
+        display_mode = !display_mode;
+        checkboxlist* list_ptr = reinterpret_cast<checkboxlist*>(p->getItem("cat-list"));
+        list_ptr->setDisplay(display_mode);
         return true;
     };
+    std::vector<category> cats = instance.getCategories();
+    std::vector<std::string> cat_names;
+    for (auto& i : cats) {
+        cat_names.push_back(i.getName());
+    }
+    page->addItem(std::make_unique<checkboxlist>(0, 200, names, "game-list"), "list");
     page->addItem(std::make_unique<checkbox<click_handler>>(
-        "Enable Categories", enable_categories
+        "Enable Categories", enable_categories, false
     ), "enable-cats");
+    page->addItem(std::make_unique<checkboxlist>(0, 200, cat_names, "cat-list", false), "cat-list");
     page->addItem(std::make_unique<button<click_handler>>(
         "Export", 100.0f, 40.0f, export_click
     ));

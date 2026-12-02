@@ -17,13 +17,13 @@
 // Pages just use virtual classes and a unique_ptr in main, factory function that populates it??
 
 // TODO
+//  - blob imports
 //  - memmap db file instead of mass saving/loading?
 //  - Server
 //      - Login
 //      - Pack syncing
 //  - game images
 //  - rework popups to be more inline with element inheritance
-//  - pack export categories
 
 static void apply_theme() {
     ImGui::StyleColorsDark();
