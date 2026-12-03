@@ -23,9 +23,9 @@ void appendString (std::vector<uint8_t>& output, const std::string& value) {
 }
 }
 
-void game_db::load () {
-    std::ifstream file;
-    file.open("rom.pack", std::ios::binary);
+void game_db::loadPack (std::filesystem::path path) {
+     std::ifstream file;
+    file.open(path, std::ios::binary);
     if (!file) {
         throw std::runtime_error("Can't open rom.pack file!");
     }
@@ -129,6 +129,10 @@ void game_db::load () {
         }
     }
     file.close();
+}
+
+void game_db::load () {
+   loadPack("rom.pack");
 }
 void game_db::save(std::string file_name) {
      std::ofstream file;
@@ -392,16 +396,16 @@ void game_db::addGameBlob (
 void game_db::exportPack (const std::vector<game*>& games,  std::vector<category> categories, const std::string pack_name) {
     game_db db;
     for (auto& i : categories) {
-        db.addCategory(i.getName());
+        db.categories.emplace_back(i.getName());
     }
     for (auto& i : games) {
-        db.addGameBlob(i->single_file, i->executable, i->name, i->post_executable_command, i->pre_executable_command, {});
+        std::vector<std::string> selected_categories;
         for (auto& j : categories) {
             if (j.gameExists(i->name)) {
-                auto g = db.getGame(i->name);
-                db.addGameToCategory(j.getName(), i);
+                selected_categories.push_back(j.getName());
             }
         }
+        db.addGameBlob(i->single_file, i->executable, i->name, i->post_executable_command, i->pre_executable_command, std::move(selected_categories));
     }
     db.save(pack_name);
 }

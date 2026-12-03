@@ -87,6 +87,7 @@ class game_db {
         std::string pre_executable_command,
         std::vector<std::string> categories
         );
+    void loadPack (std::filesystem::path path);
     public:
     static game_db& instance () {
         static game_db cur_p;

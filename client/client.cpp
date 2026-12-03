@@ -17,7 +17,7 @@
 // Pages just use virtual classes and a unique_ptr in main, factory function that populates it??
 
 // TODO
-//  - blob imports
+//  - import foreign packs
 //  - memmap db file instead of mass saving/loading?
 //  - Server
 //      - Login

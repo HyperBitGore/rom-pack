@@ -1,6 +1,7 @@
 #include "pages.hpp"
 #include "current_page.hpp"
 #include "database.hpp"
+#include "game_path_picker.hpp"
 #include "elements/button.hpp"
 #include "elements/checkbox.hpp"
 #include "elements/elements.hpp"
@@ -11,7 +12,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <imgui.h>
-#include <portable-file-dialogs.h>
 #include <memory>
 
 static void render_category_dropdown (std::vector<bool>& selected) {
@@ -37,6 +37,7 @@ static void render_category_dropdown (std::vector<bool>& selected) {
 }
 
 class game_add_popup final : public item {
+    game_path_picker picker;
     bool single_file = true;
     char name[256]{};
     char post_executable_command[1024]{};
@@ -45,9 +46,11 @@ class game_add_popup final : public item {
 public:
     void render () override {
         if (!ImGui::BeginPopupModal("Add Game", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            picker.cancel();
             return;
         }
 
+        ImGui::BeginDisabled(picker.active());
         ImGui::InputText("Name", name, sizeof(name));
         ImGui::InputText("Post-executable command", post_executable_command, sizeof(post_executable_command));
         ImGui::InputText("Pre-executable command", pre_executable_command, sizeof(pre_executable_command));
@@ -57,33 +60,25 @@ public:
         }
         render_category_dropdown(selected_categories);
         if (ImGui::Button(single_file ? "Choose file" : "Choose folder") && name[0] != '\0') {
-            std::filesystem::path selected_path;
-            if (single_file) {
-                auto selection = pfd::open_file("Pick a game executable", ".").result();
-                if (!selection.empty()) {
-                    selected_path = selection[0];
-                }
-            } else {
-                auto selection = pfd::select_folder("Pick a game folder", ".").result();
-                if (!selection.empty()) {
-                    selected_path = selection;
-                }
-            }
-            if (!selected_path.empty()) {
-                game_db::instance().addGame(
-                    single_file,
-                    selected_path,
-                    name,
-                    post_executable_command,
-                    pre_executable_command,
-                    selected_categories
-                );
-                ImGui::CloseCurrentPopup();
-                current_page::instance().set_page(pages::constructGameListPage());
-            }
+            picker.start(single_file);
+        }
+        ImGui::EndDisabled();
+        const auto selected_path = picker.poll();
+        if (!selected_path.empty()) {
+            game_db::instance().addGame(
+                single_file,
+                selected_path,
+                name,
+                post_executable_command,
+                pre_executable_command,
+                selected_categories
+            );
+            ImGui::CloseCurrentPopup();
+            current_page::instance().set_page(pages::constructGameListPage());
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel")) {
+            picker.cancel();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -92,6 +87,7 @@ public:
 };
 
 class game_edit_popup final : public item {
+    game_path_picker picker;
     game* original;
     bool single_file;
     std::filesystem::path executable;
@@ -121,9 +117,11 @@ public:
 
     void render () override {
         if (!ImGui::BeginPopupModal("Edit Game", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            picker.cancel();
             return;
         }
 
+        ImGui::BeginDisabled(picker.active());
         ImGui::InputText("Name", name, sizeof(name));
         ImGui::InputText("Post-executable command", post_executable_command, sizeof(post_executable_command));
         ImGui::InputText("Pre-executable command", pre_executable_command, sizeof(pre_executable_command));
@@ -136,18 +134,14 @@ public:
         }
         render_category_dropdown(selected_categories);
         if (ImGui::Button(single_file ? "Choose file" : "Choose folder")) {
-            if (single_file) {
-                auto selection = pfd::open_file("Pick a game executable", ".").result();
-                if (!selection.empty()) {
-                    executable = selection[0];
-                }
-            } else {
-                auto selection = pfd::select_folder("Pick a game folder", ".").result();
-                if (!selection.empty()) {
-                    executable = selection;
-                }
-            }
+            picker.start(single_file);
         }
+        ImGui::EndDisabled();
+        const auto selected_path = picker.poll();
+        if (!selected_path.empty()) {
+            executable = selected_path;
+        }
+        ImGui::BeginDisabled(picker.active());
         ImGui::SameLine();
         if (ImGui::Button("Save") && name[0] != '\0') {
             game updated{
@@ -161,8 +155,10 @@ public:
             ImGui::CloseCurrentPopup();
             current_page::instance().set_page(pages::constructGameDetailsPage(original));
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Cancel")) {
+            picker.cancel();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -379,10 +375,9 @@ std::unique_ptr<elements> pages::constructExportGamesPage () {
         return true;
     };
     const click_handler enable_categories = [p = page.get()] {
-        static bool display_mode = false;
-        display_mode = !display_mode;
         checkboxlist* list_ptr = reinterpret_cast<checkboxlist*>(p->getItem("cat-list"));
-        list_ptr->setDisplay(display_mode);
+        checkbox<click_handler>* ptr2 = reinterpret_cast<checkbox<click_handler>*>(p->getItem("enable-cats"));
+        list_ptr->setDisplay(ptr2->getEnabled());
         return true;
     };
     std::vector<category> cats = instance.getCategories();

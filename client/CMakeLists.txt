@@ -51,7 +51,7 @@ FetchContent_MakeAvailable(imgui)
 FetchContent_Declare(
     portable_file_dialogs
     GIT_REPOSITORY https://github.com/samhocevar/portable-file-dialogs.git
-    GIT_TAG 0.1.0
+    GIT_TAG c12ea8c9a727f5320a2b4570aee863bbede2a204
     GIT_SHALLOW TRUE
 )
 FetchContent_Populate(portable_file_dialogs)
