@@ -17,11 +17,6 @@
 // Pages just use virtual classes and a unique_ptr in main, factory function that populates it??
 
 // TODO
-//  - import foreign packs
-//  - memmap db file instead of mass saving/loading?
-//  - Server
-//      - Login
-//      - Pack syncing
 //  - game images
 //  - export categories/games from command line args
 

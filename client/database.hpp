@@ -58,6 +58,7 @@ class category {
     std::string getName () const {
         return name;
     }
+    void setName (std::string value) { name = std::move(value); }
     void addGame (game* game);
     void removeGame (std::string name);
     std::vector<game*> getGames() const;
@@ -76,6 +77,7 @@ class game_db {
     std::vector<std::unique_ptr<game>> games;
     std::unordered_map<std::string, game*> game_map;
     std::vector<category> categories;
+    bool categoryNameAvailable (const std::string& name) const;
     void removeFromCategories (const game& game);
     void assignCategories (game* game, const std::vector<bool>& selected);
     void save(std::string file_name);
@@ -94,6 +96,7 @@ class game_db {
         return cur_p;
     }
     void load ();
+    void importPack (const std::filesystem::path& path);
     void save ();
     const std::vector<std::unique_ptr<game>>& get_games () const {
         return games;
@@ -106,8 +109,9 @@ class game_db {
         std::string pre_executable_command,
         const std::vector<bool>& selected
     );
-    void addCategory (std::string name);
-    void removeCategory (std::string name);
+    bool addCategory (std::string name);
+    bool renameCategory (size_t index, std::string name);
+    void removeCategory (size_t index);
     void editGame (std::string old_name, game updated_game, const std::vector<bool>& selected);
     void removeGame (std::string name);
     std::vector<std::string> getCategories (const std::string game_name) const;

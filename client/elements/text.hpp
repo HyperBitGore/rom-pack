@@ -23,6 +23,7 @@ class text : public item {
           w{w},
           h{h},
           str{std::move(str)} {}
+    void setText (std::string value) { str = std::move(value); }
     void render () override {
         ImGui::Text("%s", str.c_str());
     }

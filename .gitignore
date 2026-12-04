@@ -10,3 +10,5 @@ server/config.json
 *.db*
 rom-pack.token
 rom.pack
+pack_games/
+*.pack

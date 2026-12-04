@@ -18,6 +18,7 @@
 #include <memory>
 
 using click_handler = std::function<bool()>;
+static constexpr char category_manager_title[] = "Manage Categories";
 
 std::unique_ptr<popup> pages::constructGamePopup (game* original) {
     auto modal = std::make_unique<popup>(original ? "Edit Game" : "Add Game");
@@ -111,7 +112,7 @@ public:
             current_page& current_page = current_page::instance();
             current_page.run = false;
         }
-        for (const char* action : {"Add Game", "Add Category", "Settings", "Export"}) {
+        for (const char* action : {"Add Game", "Settings"}) {
             const auto& style = ImGui::GetStyle();
             if (ImGui::GetItemRectMax().x + style.ItemSpacing.x +
                 ImGui::CalcTextSize(action).x + 2 * style.FramePadding.x <=
@@ -119,12 +120,21 @@ public:
                 ImGui::SameLine();
             }
             if (ImGui::Button(action)) {
-                if (strcmp("Export", action) == 0) {
-                    current_page& current_page = current_page::instance();
-                    current_page.set_page(pages::constructExportGamesPage());
-                } else {
-                    ImGui::OpenPopup(action);
-                }
+                ImGui::OpenPopup(action);
+            }
+        }
+        ImGui::SetNextWindowPos({ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y}, ImGuiCond_Appearing);
+        if (ImGui::BeginPopup("Settings")) {
+            if (ImGui::MenuItem("Export")) {
+                current_page::instance().set_page(pages::constructExportGamesPage());
+            }
+            if (ImGui::MenuItem("Import")) {
+                current_page::instance().set_page(pages::constructImportGamePackPage());
+            }
+            const bool manage_categories = ImGui::MenuItem(category_manager_title);
+            ImGui::EndPopup();
+            if (manage_categories) {
+                ImGui::OpenPopup(category_manager_title);
             }
         }
         ImGui::Spacing();
@@ -159,32 +169,57 @@ public:
     }
 };
 
-std::unique_ptr<popup> pages::constructAddCategoryPopup () {
-    std::unique_ptr<popup> category_add_popup = std::make_unique<popup>("Add Category");
-    const click_handler cancel_button = []() {
-        ImGui::CloseCurrentPopup();
-        return true;
+std::unique_ptr<popup> pages::constructCategoryManager () {
+    auto modal = std::make_unique<popup>(category_manager_title);
+    auto message = std::make_unique<text>("", 0, 0, 0, 0);
+    auto refresh = [status = message.get()](bool changed) {
+        if (changed) {
+            current_page::instance().set_page(constructGameListPage());
+        } else {
+            status->setText("Enter a nonblank category name that isn't already in use.");
+        }
+        return changed;
     };
-    const click_handler add_button = [p = category_add_popup.get()]() {
-        text_input* name = reinterpret_cast<text_input*>(p->getItem("cat-name"));
-        std::string str = name->input_text();
-        game_db::instance().addCategory(str);
-        ImGui::CloseCurrentPopup();
-        current_page::instance().set_page(pages::constructGameListPage());
-        return true;
+    auto add_field = [&](const std::string& value) {
+        auto field = std::make_unique<text_input>(value, 0, 0, 200, 0, nullptr, "##name",
+            std::max<size_t>(256, value.size() + 1));
+        auto* input = field.get();
+        modal->addItem(std::move(field));
+        modal->addItem(std::make_unique<same_line>());
+        return input;
     };
-    category_add_popup->addItem(std::make_unique<text_input>("", 0, 0, 200, 200), "cat-name");
-    category_add_popup->addItem(std::make_unique<button<click_handler>>("Cancel", 100.0f, 40.0f, cancel_button));
-    category_add_popup->addItem(std::make_unique<same_line>());
-    category_add_popup->addItem(std::make_unique<button<click_handler>>("Add", 100.0f, 40.0f, add_button));
-    return category_add_popup;
+    using action = button<click_handler>;
+    auto& db = game_db::instance();
+    auto* new_name = add_field("");
+    modal->addItem(std::make_unique<action>("Add", 0, 0, [=, &db] {
+        return refresh(db.addCategory(new_name->input_text()));
+    }));
+    const auto& categories = db.getCategories();
+    for (size_t i = 0; i < categories.size(); ++i) {
+        auto* name = add_field(categories[i].getName());
+        auto id = "##" + std::to_string(i);
+        modal->addItem(std::make_unique<action>("Rename" + id, 0, 0, [=, &db] {
+            return refresh(db.renameCategory(i, name->input_text()));
+        }));
+        modal->addItem(std::make_unique<same_line>());
+        modal->addItem(std::make_unique<action>("Remove" + id, 0, 0, [=, &db] {
+            db.removeCategory(i);
+            return refresh(true);
+        }));
+    }
+    modal->addItem(std::move(message));
+    modal->addItem(std::make_unique<action>("Done", 0, 0, [refresh] {
+        ImGui::CloseCurrentPopup();
+        return refresh(true);
+    }));
+    return modal;
 }
 
 std::unique_ptr<elements> pages::constructGameListPage () {
     auto page = std::make_unique<elements>();
     page->addItem(std::make_unique<game_list>());
     page->addItem(constructGamePopup());
-    page->addItem(std::move(constructAddCategoryPopup()));
+    page->addItem(constructCategoryManager());
     return page;
 }
 
@@ -321,6 +356,23 @@ std::unique_ptr<elements> pages::constructExportGamesPage () {
 
 std::unique_ptr<elements> pages::constructImportGamePackPage () {
     auto page = std::make_unique<elements>();
+    auto form = std::make_unique<game_form>();
+    form->addItem(std::make_unique<text>("Only import packs you trust. Games may include launch commands.", 0, 0, 0, 0));
+    form->addItem(std::make_unique<button<click_handler>>("Select pack", 0, 0, [f = form.get()] {
+        f->picker.start_pack();
+        return true;
+    }));
+    form->on_path_chosen = [f = form.get()] {
+        try {
+            game_db::instance().importPack(f->executable);
+        } catch (const std::exception& e) {
+            pfd::message("Import failed", e.what(), pfd::choice::ok, pfd::icon::error).result();
+            return false;
+        }
+        current_page::instance().set_page(constructGameListPage());
+        return true;
+    };
+    page->addItem(std::move(form));
     const click_handler back_click = [] {
         current_page& current_page = current_page::instance();
         current_page.set_page(constructGameListPage());

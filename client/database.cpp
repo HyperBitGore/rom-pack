@@ -1,4 +1,5 @@
 #include "database.hpp"
+#include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -68,11 +69,16 @@ void game_db::loadPack (std::filesystem::path path) {
         return std::string(bytes.begin(), bytes.end());
     };
     const size_t game_count = readValue.operator()<size_t>();
+    ensureAvailable(game_count);
     games.clear();
+    game_map.clear();
     games.reserve(game_count);
     for (size_t i = 0; i < game_count; i++) {
         const uint32_t type = readValue.operator()<uint32_t>();
-        const bool single_file = readValue.operator()<bool>();
+        const auto single_file = readValue.operator()<uint8_t>();
+        if (single_file > 1) {
+            throw std::runtime_error("Invalid game file mode!");
+        }
         std::string executable = readLengthEncodedString();
         std::string name = readLengthEncodedString();
         std::string post_executable_command = readLengthEncodedString();
@@ -94,20 +100,21 @@ void game_db::loadPack (std::filesystem::path path) {
                 std::move(pre_executable_command)
             );
             const size_t file_count = readValue.operator()<size_t>();
+            ensureAvailable(file_count);
             blob->files.reserve(file_count);
             for (size_t j = 0; j < file_count; j++) {
-                blob->files.emplace_back(
-                    readLengthEncodedString(),
-                    readValue.operator()<size_t>()
-                );
+                auto name = readLengthEncodedString();
+                blob->files.emplace_back(std::move(name), readValue.operator()<size_t>());
             }
             blob->data = readBytes(readValue.operator()<size_t>());
             games.emplace_back(std::move(blob));
         } else {
             throw std::runtime_error("Invalid game type in rom.pack file!");
         }
+        game_map.emplace(games.back()->name, games.back().get());
     }
     const size_t category_count = readValue.operator()<size_t>();
+    ensureAvailable(category_count);
     categories.clear();
     categories.reserve(category_count);
     for (size_t i = 0; i < category_count; i++) {
@@ -131,6 +138,121 @@ void game_db::loadPack (std::filesystem::path path) {
     file.close();
 }
 
+namespace {
+void extractGame (game_blob& blob, const std::filesystem::path& root,
+                  std::vector<std::filesystem::path>& created) {
+    namespace fs = std::filesystem;
+    if ((blob.single_file && blob.files.size() != 1) ||
+        (blob.files.empty() ? !blob.data.empty() : blob.files.front().second != 0)) {
+        throw std::runtime_error("Invalid game file table!");
+    }
+    auto source = blob.executable.lexically_normal();
+    if (!source.has_filename()) source = source.parent_path();
+    fs::path name = blob.single_file ? fs::path(blob.files.front().first) : source.filename();
+    if (!blob.single_file && (name.empty() || name == ".")) name = blob.name;
+    if (name.empty() || name != name.filename() || name == "." || name == ".." ||
+        name.string().find('\0') != std::string::npos || name.string().find_first_of("\\:") != std::string::npos) {
+        throw std::runtime_error("Invalid packed game name!");
+    }
+    blob.executable = root / name;
+    auto owned_path = blob.executable;
+    if (!blob.single_file) {
+        if (!fs::create_directory(blob.executable)) {
+            throw std::runtime_error("Game folder already exists: " + blob.executable.string());
+        }
+        created.push_back(std::move(owned_path));
+    }
+    for (size_t i = 0; i < blob.files.size(); ++i) {
+        const auto& [name, offset] = blob.files[i];
+        const auto end = i + 1 == blob.files.size() ? blob.data.size() : blob.files[i + 1].second;
+        fs::path relative{name};
+        if (relative.has_root_path() || !relative.has_filename() ||
+            name.find('\0') != std::string::npos || name.find_first_of("\\:") != std::string::npos ||
+            std::ranges::find(relative, "..") != relative.end() ||
+            offset > end || end > blob.data.size()) {
+            throw std::runtime_error("Invalid packed game file!");
+        }
+        auto output = blob.single_file ? blob.executable : blob.executable / relative;
+        fs::create_directories(output.parent_path());
+        std::ofstream file(output, std::ios::binary | std::ios::noreplace);
+        if (!file) {
+            throw std::runtime_error("Cannot create game file without overwriting: " + output.string());
+        }
+        if (blob.single_file) created.push_back(std::move(owned_path));
+        file.exceptions(std::ios::badbit | std::ios::failbit);
+        if (end != offset) {
+            file.write(reinterpret_cast<const char*>(blob.data.data() + offset), end - offset);
+        }
+        file.close();
+        if (blob.single_file) {
+            fs::permissions(output, fs::perms::owner_exec, fs::perm_options::add);
+        }
+    }
+}
+}
+
+void game_db::importPack (const std::filesystem::path& path) {
+    namespace fs = std::filesystem;
+    game_db incoming;
+    incoming.loadPack(path);
+
+    auto merged_categories = categories;
+    decltype(game_map) merged_index;
+    for (const auto& entry : games) {
+        merged_index.emplace(entry->name, entry.get());
+    }
+    const auto old_count = games.size();
+    const auto root = fs::absolute("pack_games");
+    fs::create_directory(root);
+    if (!fs::is_directory(fs::symlink_status(root))) {
+        throw std::runtime_error("pack_games must be a local directory!");
+    }
+    std::vector<fs::path> created;
+    created.reserve(incoming.games.size());
+    fs::path directory;
+    for (size_t n = 1; ; ++n) {
+        directory = fs::absolute(".pack-import-" + std::to_string(n));
+        if (fs::create_directory(directory)) break;
+    }
+    try {
+        for (auto& entry : incoming.games) {
+            if (merged_index.contains(entry->name)) continue;
+            if (auto* blob = dynamic_cast<game_blob*>(entry.get())) {
+                extractGame(*blob, root, created);
+                games.push_back(std::make_unique<game>(*blob));
+            } else {
+                games.push_back(std::move(entry));
+            }
+            merged_index.emplace(games.back()->name, games.back().get());
+        }
+        for (const auto& cat : incoming.categories) {
+            auto it = std::ranges::find(merged_categories, cat.getName(), &category::getName);
+            auto& target = it == merged_categories.end() ? merged_categories.emplace_back(cat.getName()) : *it;
+            for (auto* member : cat.getGames()) {
+                target.addGame(merged_index.at(member->name));
+            }
+        }
+        categories.swap(merged_categories);
+        try {
+            auto staged = directory / "library.tmp";
+            save(staged.string());
+            fs::rename(staged, "rom.pack");
+        } catch (...) {
+            categories.swap(merged_categories);
+            throw;
+        }
+    } catch (...) {
+        games.resize(old_count);
+        std::error_code ignored;
+        for (const auto& owned : created) fs::remove_all(owned, ignored);
+        fs::remove_all(directory, ignored);
+        throw;
+    }
+    game_map.swap(merged_index);
+    std::error_code ignored;
+    fs::remove(directory, ignored);
+}
+
 void game_db::load () {
    loadPack("rom.pack");
 }
@@ -140,6 +262,7 @@ void game_db::save(std::string file_name) {
     if (!file) {
         throw std::runtime_error("Can't open rom.pack file!");
     }
+    file.exceptions(std::ios::badbit | std::ios::failbit);
     file.write(packId.c_str(), packId.size());
     size_t s = games.size();
     file.write(reinterpret_cast<const char*>(&s), sizeof(s));
@@ -194,19 +317,31 @@ void game_db::addGame (
     save();
 }
 
-void game_db::addCategory (std::string name) {
-    categories.emplace_back(std::move(name));
-    save();
+bool game_db::categoryNameAvailable (const std::string& name) const {
+    return name.find_first_not_of(" \t\r\n") != std::string::npos &&
+        std::ranges::find(categories, name, &category::getName) == categories.end();
 }
 
-void game_db::removeCategory (std::string name) {
-    for (size_t i = 0; i < categories.size(); i++) {
-        if (categories[i].getName() == name) {
-            categories.erase(categories.begin() + i);
-            save();
-            return;
-        }
-    }
+bool game_db::addCategory (std::string name) {
+    if (!categoryNameAvailable(name)) return false;
+    categories.emplace_back(std::move(name));
+    save();
+    return true;
+}
+
+bool game_db::renameCategory (size_t index, std::string name) {
+    auto& cat = categories.at(index);
+    if (cat.getName() == name) return true;
+    if (!categoryNameAvailable(name)) return false;
+    cat.setName(std::move(name));
+    save();
+    return true;
+}
+
+void game_db::removeCategory (size_t index) {
+    if (index >= categories.size()) return;
+    categories.erase(categories.begin() + index);
+    save();
 }
 
 void game_db::editGame (

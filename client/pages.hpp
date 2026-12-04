@@ -6,7 +6,7 @@
 
 class pages {
     private:
-    static std::unique_ptr<popup> constructAddCategoryPopup ();
+    static std::unique_ptr<popup> constructCategoryManager ();
     static std::unique_ptr<popup> constructGamePopup (game* original = nullptr);
     public:
     static std::unique_ptr<elements> constructGameDetailsPage (game* game);
