@@ -5,7 +5,7 @@
 #include <vector>
 
 class elements {
-    private:
+    protected:
         std::vector<std::unique_ptr<item>> items;
         std::unordered_map<std::string, item*> item_map;
     public:

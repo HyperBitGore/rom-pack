@@ -1,7 +1,7 @@
 #pragma once
 #include "item.hpp"
 #include "imgui.h"
-#include <array>
+#include <vector>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -14,7 +14,8 @@ class text_input : public item {
     float h;
     std::string text;
     std::string* bound_text = nullptr;
-    std::array<char, 256> input{};
+    std::string label;
+    std::vector<char> input;
 
     public:
     text_input (
@@ -23,14 +24,18 @@ class text_input : public item {
         float y,
         float w,
         float h,
-        std::string* bound_text = nullptr
+        std::string* bound_text = nullptr,
+        std::string label = "##text_input",
+        size_t capacity = 256
     )
         : x{x},
           y{y},
           w{w},
           h{h},
           text{std::move(text)},
-          bound_text{bound_text} {
+          bound_text{bound_text},
+          label{std::move(label)},
+          input(capacity ? capacity : 1) {
         std::strncpy(input.data(), this->text.c_str(), input.size() - 1);
     }
 
@@ -38,7 +43,7 @@ class text_input : public item {
         ImGui::SetNextItemWidth(this->w);
         ImGui::PushID(this);
         const bool changed = ImGui::InputText(
-            "##text_input", input.data(), input.size()
+            label.c_str(), input.data(), input.size()
         );
         ImGui::PopID();
         if (changed) {
@@ -50,6 +55,6 @@ class text_input : public item {
     }
 
     std::string input_text() {
-        return std::string(input);
+        return std::string(input.data());
     }
 };

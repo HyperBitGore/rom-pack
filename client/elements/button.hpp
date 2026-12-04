@@ -23,6 +23,7 @@ class button : public item {
           text{std::move(text)},
           on_click{on_click} {}
     void render () override;
+    void setText (std::string value) { text = std::move(value); }
 };
 
 template<typename clickfunction>

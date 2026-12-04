@@ -1,196 +1,90 @@
 #include "pages.hpp"
 #include "current_page.hpp"
 #include "database.hpp"
-#include "game_path_picker.hpp"
+#include "elements/same_line.hpp"
+#include "elements/text_input.hpp"
+#include "elements/game_form.hpp"
+#include "elements/category_dropdown.hpp"
 #include "elements/button.hpp"
 #include "elements/checkbox.hpp"
 #include "elements/elements.hpp"
 #include "elements/text.hpp"
 #include "elements/checkbox_list.hpp"
+#include "elements/popup.hpp"
 #include <algorithm>
-#include <cstdio>
 #include <cstdlib>
-#include <filesystem>
+#include <functional>
 #include <imgui.h>
 #include <memory>
 
-static void render_category_dropdown (std::vector<bool>& selected) {
-    auto& categories = game_db::instance().getCategories();
-    selected.resize(categories.size());
-    const auto count = std::ranges::count(selected, true);
-    const std::string preview = count == 0
-        ? "Uncategorized"
-        : std::to_string(count) + " selected";
-    ImGui::BeginDisabled(categories.empty());
-    if (ImGui::BeginCombo("Categories", preview.c_str())) {
-        for (size_t i = 0; i < categories.size(); ++i) {
-            ImGui::PushID(static_cast<int>(i));
-            bool checked = selected[i];
-            if (ImGui::Checkbox(categories[i].getName().c_str(), &checked)) {
-                selected[i] = checked;
-            }
-            ImGui::PopID();
-        }
-        ImGui::EndCombo();
-    }
-    ImGui::EndDisabled();
-}
-
-class game_add_popup final : public item {
-    game_path_picker picker;
-    bool single_file = true;
-    char name[256]{};
-    char post_executable_command[1024]{};
-    char pre_executable_command[1024]{};
-    std::vector<bool> selected_categories;
-public:
-    void render () override {
-        if (!ImGui::BeginPopupModal("Add Game", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-            picker.cancel();
-            return;
-        }
-
-        ImGui::BeginDisabled(picker.active());
-        ImGui::InputText("Name", name, sizeof(name));
-        ImGui::InputText("Post-executable command", post_executable_command, sizeof(post_executable_command));
-        ImGui::InputText("Pre-executable command", pre_executable_command, sizeof(pre_executable_command));
-        ImGui::Checkbox("Single file", &single_file);
-        if (ImGui::IsWindowAppearing()) {
-            selected_categories.clear();
-        }
-        render_category_dropdown(selected_categories);
-        if (ImGui::Button(single_file ? "Choose file" : "Choose folder") && name[0] != '\0') {
-            picker.start(single_file);
-        }
-        ImGui::EndDisabled();
-        const auto selected_path = picker.poll();
-        if (!selected_path.empty()) {
-            game_db::instance().addGame(
-                single_file,
-                selected_path,
-                name,
-                post_executable_command,
-                pre_executable_command,
-                selected_categories
-            );
-            ImGui::CloseCurrentPopup();
-            current_page::instance().set_page(pages::constructGameListPage());
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
-            picker.cancel();
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-    }
-
-};
-
-class game_edit_popup final : public item {
-    game_path_picker picker;
-    game* original;
-    bool single_file;
-    std::filesystem::path executable;
-    char name[256]{};
-    char post_executable_command[1024]{};
-    char pre_executable_command[1024]{};
-    std::vector<bool> selected_categories;
-public:
-    explicit game_edit_popup (game* original)
-        : original{original},
-          single_file{this->original->single_file},
-          executable{this->original->executable} {
-        std::snprintf(name, sizeof(name), "%s", this->original->name.c_str());
-        std::snprintf(
-            post_executable_command,
-            sizeof(post_executable_command),
-            "%s",
-            this->original->post_executable_command.c_str()
-        );
-        std::snprintf(
-            pre_executable_command,
-            sizeof(pre_executable_command),
-            "%s",
-            this->original->pre_executable_command.c_str()
-        );
-    }
-
-    void render () override {
-        if (!ImGui::BeginPopupModal("Edit Game", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-            picker.cancel();
-            return;
-        }
-
-        ImGui::BeginDisabled(picker.active());
-        ImGui::InputText("Name", name, sizeof(name));
-        ImGui::InputText("Post-executable command", post_executable_command, sizeof(post_executable_command));
-        ImGui::InputText("Pre-executable command", pre_executable_command, sizeof(pre_executable_command));
-        ImGui::Checkbox("Single file", &single_file);
-        if (ImGui::IsWindowAppearing()) {
-            selected_categories.clear();
-            for (auto& category : game_db::instance().getCategories()) {
-                selected_categories.push_back(category.gameExists(original->name));
-            }
-        }
-        render_category_dropdown(selected_categories);
-        if (ImGui::Button(single_file ? "Choose file" : "Choose folder")) {
-            picker.start(single_file);
-        }
-        ImGui::EndDisabled();
-        const auto selected_path = picker.poll();
-        if (!selected_path.empty()) {
-            executable = selected_path;
-        }
-        ImGui::BeginDisabled(picker.active());
-        ImGui::SameLine();
-        if (ImGui::Button("Save") && name[0] != '\0') {
-            game updated{
-                single_file,
-                executable,
-                name,
-                post_executable_command,
-                pre_executable_command
-            };
-            game_db::instance().editGame(original->name, updated, selected_categories);
-            ImGui::CloseCurrentPopup();
-            current_page::instance().set_page(pages::constructGameDetailsPage(original));
-        }
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
-            picker.cancel();
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-    }
-
-};
-
-class category_add_popup final : public item {
-    char name[256]{};
-public:
-    void render () override {
-        if (!ImGui::BeginPopupModal("Add Category", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-            return;
-        }
-
-        ImGui::InputText("Name", name, sizeof(name));
-        if (ImGui::Button("Add") && name[0] != '\0') {
-            game_db::instance().addCategory(name);
-            name[0] = '\0';
-            ImGui::CloseCurrentPopup();
-            current_page::instance().set_page(pages::constructGameListPage());
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-    }
-
-};
-
 using click_handler = std::function<bool()>;
+
+std::unique_ptr<popup> pages::constructGamePopup (game* original) {
+    auto modal = std::make_unique<popup>(original ? "Edit Game" : "Add Game");
+    auto form = std::make_unique<game_form>();
+    auto add_input = [&](const char* label, const std::string& value, size_t capacity) {
+        auto input = std::make_unique<text_input>(value, 0, 0, 200, 0, nullptr, label, capacity);
+        auto* field = input.get();
+        form->addItem(std::move(input));
+        return field;
+    };
+    auto* name = add_input("Name", original ? original->name : "", 256);
+    auto* post = add_input("Post-executable command", original ? original->post_executable_command : "", 1024);
+    auto* pre = add_input("Pre-executable command", original ? original->pre_executable_command : "", 1024);
+
+    using form_button = button<click_handler>;
+    using form_checkbox = checkbox<click_handler>;
+    const bool single = !original || original->single_file;
+    auto toggle = std::make_unique<form_checkbox>("Single file", [f = form.get()] {
+        auto* check = static_cast<form_checkbox*>(f->getItem("single"));
+        static_cast<form_button*>(f->getItem("choose"))->setText(check->getEnabled() ? "Choose file" : "Choose folder");
+        return true;
+    }, single);
+    auto* check = toggle.get();
+    form->addItem(std::move(toggle), "single");
+    auto dropdown = std::make_unique<category_dropdown>(original);
+    auto* categories = dropdown.get();
+    form->addItem(std::move(dropdown));
+    form->addItem(std::make_unique<form_button>(single ? "Choose file" : "Choose folder", 0, 0,
+        [f = form.get(), check, original, name] {
+            if (original || !name->input_text().empty()) {
+                f->picker.start(check->getEnabled());
+            }
+            return true;
+        }), "choose");
+
+    if (original) {
+        form->executable = original->executable;
+        form->addItem(std::make_unique<same_line>());
+        form->addItem(std::make_unique<form_button>("Save", 0, 0, [=, f = form.get()] {
+            if (name->input_text().empty()) {
+                return false;
+            }
+            game updated{check->getEnabled(), f->executable, name->input_text(), post->input_text(), pre->input_text()};
+            game_db::instance().editGame(original->name, updated, categories->selected);
+            ImGui::CloseCurrentPopup();
+            current_page::instance().set_page(constructGameDetailsPage(original));
+            return true;
+        }));
+    } else {
+        form->on_path_chosen = [=, f = form.get()] {
+            game_db::instance().addGame(check->getEnabled(), f->executable, name->input_text(),
+                post->input_text(), pre->input_text(), categories->selected);
+            ImGui::CloseCurrentPopup();
+            current_page::instance().set_page(constructGameListPage());
+            return true;
+        };
+    }
+    auto cancel = [f = form.get()] {
+        f->picker.cancel();
+        ImGui::CloseCurrentPopup();
+        return true;
+    };
+    modal->addItem(std::move(form));
+    modal->addItem(std::make_unique<same_line>());
+    modal->addItem(std::make_unique<form_button>("Cancel", 0, 0, cancel));
+    return modal;
+}
 
 class game_list final : public item {
     std::vector<std::pair<std::string, std::vector<game*>>> sections;
@@ -265,11 +159,32 @@ public:
     }
 };
 
+std::unique_ptr<popup> pages::constructAddCategoryPopup () {
+    std::unique_ptr<popup> category_add_popup = std::make_unique<popup>("Add Category");
+    const click_handler cancel_button = []() {
+        ImGui::CloseCurrentPopup();
+        return true;
+    };
+    const click_handler add_button = [p = category_add_popup.get()]() {
+        text_input* name = reinterpret_cast<text_input*>(p->getItem("cat-name"));
+        std::string str = name->input_text();
+        game_db::instance().addCategory(str);
+        ImGui::CloseCurrentPopup();
+        current_page::instance().set_page(pages::constructGameListPage());
+        return true;
+    };
+    category_add_popup->addItem(std::make_unique<text_input>("", 0, 0, 200, 200), "cat-name");
+    category_add_popup->addItem(std::make_unique<button<click_handler>>("Cancel", 100.0f, 40.0f, cancel_button));
+    category_add_popup->addItem(std::make_unique<same_line>());
+    category_add_popup->addItem(std::make_unique<button<click_handler>>("Add", 100.0f, 40.0f, add_button));
+    return category_add_popup;
+}
+
 std::unique_ptr<elements> pages::constructGameListPage () {
     auto page = std::make_unique<elements>();
     page->addItem(std::make_unique<game_list>());
-    page->addItem(std::make_unique<game_add_popup>());
-    page->addItem(std::make_unique<category_add_popup>());
+    page->addItem(constructGamePopup());
+    page->addItem(std::move(constructAddCategoryPopup()));
     return page;
 }
 
@@ -319,7 +234,7 @@ std::unique_ptr<elements> pages::constructGameDetailsPage (game* game) {
     page->addItem(std::make_unique<button<click_handler>>(
         "Edit", 100.0f, 40.0f, edit_click
     ));
-    page->addItem(std::make_unique<game_edit_popup>(game));
+    page->addItem(constructGamePopup(game));
     page->addItem(std::make_unique<button<click_handler>>(
         "Delete", 100.0f, 40.0f, delete_click
     ));
@@ -401,5 +316,17 @@ std::unique_ptr<elements> pages::constructExportGamesPage () {
     page->addItem(std::make_unique<button<click_handler>>(
         "Back", 100.0f, 40.0f, back_click
     ));
+    return page;
+}
+
+std::unique_ptr<elements> pages::constructImportGamePackPage () {
+    auto page = std::make_unique<elements>();
+    const click_handler back_click = [] {
+        current_page& current_page = current_page::instance();
+        current_page.set_page(constructGameListPage());
+        return true;
+    };
+    page->addItem(std::make_unique<button<click_handler>>("Cancel", 100.0f, 40.0f, back_click));
+
     return page;
 }

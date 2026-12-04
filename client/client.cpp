@@ -23,7 +23,7 @@
 //      - Login
 //      - Pack syncing
 //  - game images
-//  - rework popups to be more inline with element inheritance
+//  - export categories/games from command line args
 
 static void apply_theme() {
     ImGui::StyleColorsDark();
