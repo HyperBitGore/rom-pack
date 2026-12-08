@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <functional>
 #include <imgui.h>
+#include <iostream>
 #include <memory>
 
 using click_handler = std::function<bool()>;
@@ -46,6 +47,11 @@ std::unique_ptr<popup> pages::constructGamePopup (game* original) {
     auto dropdown = std::make_unique<category_dropdown>(original);
     auto* categories = dropdown.get();
     form->addItem(std::move(dropdown));
+    if (original) form->cover = original->cover;
+    form->addItem(std::make_unique<form_button>("Choose cover (optional)", 0, 0, [f = form.get()] {
+        f->cover_picker.start_cover();
+        return true;
+    }));
     form->addItem(std::make_unique<form_button>(single ? "Choose file" : "Choose folder", 0, 0,
         [f = form.get(), check, original, name] {
             if (original || !name->input_text().empty()) {
@@ -62,6 +68,7 @@ std::unique_ptr<popup> pages::constructGamePopup (game* original) {
                 return false;
             }
             game updated{check->getEnabled(), f->executable, name->input_text(), post->input_text(), pre->input_text()};
+            updated.cover = f->cover;
             game_db::instance().editGame(original->name, updated, categories->selected);
             ImGui::CloseCurrentPopup();
             current_page::instance().set_page(constructGameDetailsPage(original));
@@ -70,14 +77,17 @@ std::unique_ptr<popup> pages::constructGamePopup (game* original) {
     } else {
         form->on_path_chosen = [=, f = form.get()] {
             game_db::instance().addGame(check->getEnabled(), f->executable, name->input_text(),
-                post->input_text(), pre->input_text(), categories->selected);
+                post->input_text(), pre->input_text(), categories->selected, f->cover);
             ImGui::CloseCurrentPopup();
             current_page::instance().set_page(constructGameListPage());
             return true;
         };
     }
-    auto cancel = [f = form.get()] {
+    auto cancel = [f = form.get(), original] {
         f->picker.cancel();
+        f->cover_picker.cancel();
+        f->cover = original ? original->cover : std::vector<uint8_t>{};
+        f->cover_status.clear();
         ImGui::CloseCurrentPopup();
         return true;
     };
@@ -89,6 +99,7 @@ std::unique_ptr<popup> pages::constructGamePopup (game* original) {
 
 class game_list final : public item {
     std::vector<std::pair<std::string, std::vector<game*>>> sections;
+    std::unordered_map<game*, cover_texture> covers;
 
 public:
     game_list () {
@@ -152,11 +163,22 @@ public:
                     ImGui::TableNextColumn();
                     ImGui::PushID(game_id++);
                     const std::string label = entry->name + "###game";
-                    if (ImGui::Button(label.c_str(), {-1.0f, 52.0f})) {
+                    const auto* cover = entry->cover.empty() ? nullptr :
+                        &covers.try_emplace(entry, entry->cover).first->second;
+                    const bool has_image = cover && cover->id;
+                    bool clicked;
+                    if (has_image) {
+                        const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().FramePadding.x);
+                        const float scale = std::min(width / cover->width, 120.0f / cover->height);
+                        clicked = ImGui::ImageButton("game", cover->id, {cover->width * scale, cover->height * scale});
+                    } else {
+                        clicked = ImGui::Button(label.c_str(), {-1.0f, 52.0f});
+                    }
+                    if (clicked) {
                         current_page::instance().set_page(pages::constructGameDetailsPage(entry));
                     }
-                    if (ImGui::CalcTextSize(label.c_str(), nullptr, true).x +
-                        2 * ImGui::GetStyle().FramePadding.x > ImGui::GetItemRectSize().x &&
+                    if ((has_image || ImGui::CalcTextSize(label.c_str(), nullptr, true).x +
+                        2 * ImGui::GetStyle().FramePadding.x > ImGui::GetItemRectSize().x) &&
                         ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
                         ImGui::SetTooltip("%s", entry->name.c_str());
                     }
@@ -223,8 +245,22 @@ std::unique_ptr<elements> pages::constructGameListPage () {
     return page;
 }
 
+class details_cover final : public item {
+    cover_texture texture;
+public:
+    explicit details_cover(const std::vector<uint8_t>& bytes) : texture(bytes) {}
+
+    void render() override {
+        if (!texture.id) return;
+        const float width = std::clamp(ImGui::GetContentRegionAvail().x, 1.0f, 240.0f);
+        const float scale = std::min(width / texture.width, 240.0f / texture.height);
+        ImGui::Image(texture.id, {texture.width * scale, texture.height * scale});
+    }
+};
+
 std::unique_ptr<elements> pages::constructGameDetailsPage (game* game) {
     auto page = std::make_unique<elements>();
+    if (!game->cover.empty()) page->addItem(std::make_unique<details_cover>(game->cover));
     const click_handler back_click = [] {
         current_page& current_page = current_page::instance();
         current_page.set_page(constructGameListPage());
@@ -242,11 +278,24 @@ std::unique_ptr<elements> pages::constructGameDetailsPage (game* game) {
         return true;
     };
     
-    const click_handler delete_click = [game] {
+    const auto finish_delete = [game](bool delete_files) {
+        if (delete_files) {
+            std::error_code error;
+            std::filesystem::remove_all(game->executable, error);
+            if (error) {
+                std::cerr << "Failed to delete local files for " << game->name
+                          << ": " << error.message() << "\n";
+                return;
+            }
+        }
         game_db& instance = game_db::instance();
         instance.removeGame(game->name);
         current_page& current_page = current_page::instance();
         current_page.set_page(constructGameListPage());
+        ImGui::CloseCurrentPopup();
+    };
+    const click_handler delete_click = [] {
+        ImGui::OpenPopup("Delete Game");
         return true;
     };
     const click_handler edit_click = [game] {
@@ -273,6 +322,28 @@ std::unique_ptr<elements> pages::constructGameDetailsPage (game* game) {
     page->addItem(std::make_unique<button<click_handler>>(
         "Delete", 100.0f, 40.0f, delete_click
     ));
+    auto delete_popup = std::make_unique<popup>("Delete Game");
+    delete_popup->addItem(std::make_unique<text>("Delete local files too?", 0.0f, 0.0f, 100.0f, 40.0f));
+    delete_popup->addItem(std::make_unique<same_line>());
+    delete_popup->addItem(std::make_unique<button<click_handler>>(
+        "Keep files", 0.0f, 0.0f, [finish_delete] {
+            finish_delete(false);
+            return true;
+        }
+    ));
+    delete_popup->addItem(std::make_unique<button<click_handler>>(
+        "Delete files", 0.0f, 0.0f, [finish_delete] {
+            finish_delete(true);
+            return true;
+        }
+    ));
+    delete_popup->addItem(std::make_unique<button<click_handler>>(
+        "Cancel", 0.0f, 0.0f, [] {
+            ImGui::CloseCurrentPopup();
+            return true;
+        }
+    ));
+    page->addItem(std::move(delete_popup));
     page->addItem(std::make_unique<button<click_handler>>(
         "Back", 100.0f, 40.0f, back_click
     ));
@@ -290,7 +361,19 @@ std::unique_ptr<elements> pages::constructExportGamesPage () {
     for (auto& i : games) {
         names.push_back(i->name);
     }
-    const click_handler export_click = [p = page.get(), games, in = &instance] {
+    auto filename = std::make_unique<text_input>("fresh.pack", 0, 0, 240, 0, nullptr, "Pack filename");
+    auto message = std::make_unique<text>("", 0, 0, 0, 0);
+    const click_handler export_click = [p = page.get(), games, in = &instance, field = filename.get(), status = message.get()] {
+        const auto name = field->input_text();
+        if (name.find_first_not_of(" \t\r\n") == std::string::npos) {
+            status->setText("Enter a pack filename.");
+            return false;
+        }
+        std::error_code error;
+        if (std::filesystem::equivalent(name, "rom.pack", error) || std::filesystem::path(name).lexically_normal() == "rom.pack") {
+            status->setText("Choose a filename other than the local library's rom.pack.");
+            return false;
+        }
         checkboxlist* list_ptr = reinterpret_cast<checkboxlist*>(p->getItem("list"));
         checkbox<click_handler>* ptr2 = reinterpret_cast<checkbox<click_handler>*>(p->getItem("enable-cats"));
         checkboxlist* category_list_ptr = reinterpret_cast<checkboxlist*>(p->getItem("cat-list"));
@@ -319,7 +402,12 @@ std::unique_ptr<elements> pages::constructExportGamesPage () {
                 selected_categories.push_back(std::move(selected));
             }
         }
-        game_db::exportPack(out, std::move(selected_categories), "fresh.pack");
+        try {
+            game_db::exportPack(out, std::move(selected_categories), name);
+        } catch (const std::exception& e) {
+            status->setText("Export failed: " + std::string(e.what()));
+            return false;
+        }
         current_page& current_page = current_page::instance();
         current_page.set_page(constructGameListPage());
         return true;
@@ -340,9 +428,8 @@ std::unique_ptr<elements> pages::constructExportGamesPage () {
         "Enable Categories", enable_categories, false
     ), "enable-cats");
     page->addItem(std::make_unique<checkboxlist>(0, 200, cat_names, "cat-list", false), "cat-list");
-    page->addItem(std::make_unique<button<click_handler>>(
-        "Export", 100.0f, 40.0f, export_click
-    ));
+    page->addItem(std::move(filename));
+    page->addItem(std::move(message));
     const click_handler back_click = [] {
         current_page& current_page = current_page::instance();
         current_page.set_page(constructGameListPage());
@@ -350,6 +437,10 @@ std::unique_ptr<elements> pages::constructExportGamesPage () {
     };
     page->addItem(std::make_unique<button<click_handler>>(
         "Back", 100.0f, 40.0f, back_click
+    ));
+    page->addItem(std::make_unique<same_line>());
+    page->addItem(std::make_unique<button<click_handler>>(
+        "Export", 100.0f, 40.0f, export_click
     ));
     return page;
 }
@@ -362,6 +453,13 @@ std::unique_ptr<elements> pages::constructImportGamePackPage () {
         f->picker.start_pack();
         return true;
     }));
+    const click_handler back_click = [] {
+        current_page& current_page = current_page::instance();
+        current_page.set_page(constructGameListPage());
+        return true;
+    };
+    form->addItem(std::make_unique<same_line>());
+    form->addItem(std::make_unique<button<click_handler>>("Cancel", 100.0f, 40.0f, back_click));
     form->on_path_chosen = [f = form.get()] {
         try {
             game_db::instance().importPack(f->executable);
@@ -373,12 +471,6 @@ std::unique_ptr<elements> pages::constructImportGamePackPage () {
         return true;
     };
     page->addItem(std::move(form));
-    const click_handler back_click = [] {
-        current_page& current_page = current_page::instance();
-        current_page.set_page(constructGameListPage());
-        return true;
-    };
-    page->addItem(std::make_unique<button<click_handler>>("Cancel", 100.0f, 40.0f, back_click));
 
     return page;
 }

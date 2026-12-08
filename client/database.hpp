@@ -13,6 +13,8 @@ class game {
     std::string name;
     std::string pre_executable_command;
     std::string post_executable_command;
+    std::vector<uint8_t> cover;
+    static constexpr size_t max_cover_bytes = 16 * 1024 * 1024;
     game (
         bool single_file,
         std::filesystem::path executable,
@@ -32,6 +34,7 @@ class game {
 
 class game_blob : public game {
     public:
+    explicit game_blob(const game& source) : game(source) {}
     using game::game;
     game_blob (
         bool single_file,
@@ -82,11 +85,7 @@ class game_db {
     void assignCategories (game* game, const std::vector<bool>& selected);
     void save(std::string file_name);
     void addGameBlob (
-        bool single_file,
-        std::filesystem::path executable,
-        std::string name,
-        std::string post_executable_command,
-        std::string pre_executable_command,
+        const game& source,
         std::vector<std::string> categories
         );
     void loadPack (std::filesystem::path path);
@@ -107,7 +106,8 @@ class game_db {
         std::string name,
         std::string post_executable_command,
         std::string pre_executable_command,
-        const std::vector<bool>& selected
+        const std::vector<bool>& selected,
+        std::vector<uint8_t> cover = {}
     );
     bool addCategory (std::string name);
     bool renameCategory (size_t index, std::string name);

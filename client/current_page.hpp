@@ -18,6 +18,11 @@ class current_page {
     }
     void render ();
     bool run = true;
+    void clear () {
+        previous.reset();
+        next_page.reset();
+        page_elements.reset();
+    }
     private:
     std::unique_ptr<elements> page_elements;
     std::unique_ptr<elements> next_page;

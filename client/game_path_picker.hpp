@@ -7,6 +7,13 @@ class game_path_picker {
     std::unique_ptr<pfd::open_file> file;
     std::unique_ptr<pfd::select_folder> folder;
 public:
+    void start_cover () {
+        if (!active()) {
+            file = std::make_unique<pfd::open_file>("Choose game cover", ".",
+                std::vector<std::string>{"PNG or JPEG images", "*.png *.jpg *.jpeg"});
+        }
+    }
+
     void start_pack () {
         if (!active()) {
             file = std::make_unique<pfd::open_file>("Import game pack", ".", std::vector<std::string>{"Game packs", "*.pack"});

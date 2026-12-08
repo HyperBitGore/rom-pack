@@ -83,7 +83,13 @@ void game_db::loadPack (std::filesystem::path path) {
         std::string name = readLengthEncodedString();
         std::string post_executable_command = readLengthEncodedString();
         std::string pre_executable_command = readLengthEncodedString();
-        if (type == 0) {
+        std::vector<uint8_t> cover;
+        if (type == 2 || type == 3) {
+            const auto size = readValue.operator()<size_t>();
+            if (size > game::max_cover_bytes) throw std::runtime_error("Game cover is too large!");
+            cover = readBytes(size);
+        }
+        if (type == 0 || type == 2) {
             games.emplace_back(std::make_unique<game>(
                 single_file,
                 std::move(executable),
@@ -91,7 +97,7 @@ void game_db::loadPack (std::filesystem::path path) {
                 std::move(post_executable_command),
                 std::move(pre_executable_command)
             ));
-        } else if (type == 1) {
+        } else if (type == 1 || type == 3) {
             auto blob = std::make_unique<game_blob>(
                 single_file,
                 std::move(executable),
@@ -111,6 +117,7 @@ void game_db::loadPack (std::filesystem::path path) {
         } else {
             throw std::runtime_error("Invalid game type in rom.pack file!");
         }
+        games.back()->cover = std::move(cover);
         game_map.emplace(games.back()->name, games.back().get());
     }
     const size_t category_count = readValue.operator()<size_t>();
@@ -302,7 +309,8 @@ void game_db::addGame (
     std::string name,
     std::string post_executable_command,
     std::string pre_executable_command,
-    const std::vector<bool>& selected
+    const std::vector<bool>& selected,
+    std::vector<uint8_t> cover
 ) {
     auto g = std::make_unique<game>(
         single_file,
@@ -311,6 +319,7 @@ void game_db::addGame (
         std::move(post_executable_command),
         std::move(pre_executable_command)
     );
+    g->cover = std::move(cover);
     game_map.insert({g->name, g.get()});
     games.emplace_back(std::move(g));
     assignCategories(games.back().get(), selected);
@@ -440,25 +449,27 @@ bool category::gameExists (std::string name) const {
     return it != games.end();
 }
 
-std::vector<uint8_t> game::serialize () {
+static std::vector<uint8_t> serializeGame(const game& entry, uint32_t type) {
     std::vector<uint8_t> out;
-    appendValue(out, (uint32_t)0);
-    appendValue(out, single_file);
-    appendString(out, executable.string());
-    appendString(out, name);
-    appendString(out, post_executable_command);
-    appendString(out, pre_executable_command);
+    appendValue(out, type + (entry.cover.empty() ? 0u : 2u));
+    appendValue(out, entry.single_file);
+    appendString(out, entry.executable.string());
+    appendString(out, entry.name);
+    appendString(out, entry.post_executable_command);
+    appendString(out, entry.pre_executable_command);
+    if (!entry.cover.empty()) {
+        appendValue(out, entry.cover.size());
+        out.insert(out.end(), entry.cover.begin(), entry.cover.end());
+    }
     return out;
 }
 
+std::vector<uint8_t> game::serialize () {
+    return serializeGame(*this, 0);
+}
+
 std::vector<uint8_t> game_blob::serialize () {
-    std::vector<uint8_t> out;
-    appendValue(out, (uint32_t)1);
-    appendValue(out, single_file);
-    appendString(out, executable.string());
-    appendString(out, name);
-    appendString(out, post_executable_command);
-    appendString(out, pre_executable_command);
+    auto out = serializeGame(*this, 1);
     const size_t file_count = files.size();
     appendValue(out, file_count);
     for (const auto& [path, offset] : files) {
@@ -472,14 +483,11 @@ std::vector<uint8_t> game_blob::serialize () {
 }
 
 void game_db::addGameBlob (
-    bool single_file,
-    std::filesystem::path executable,
-    std::string name,
-    std::string post_executable_command,
-    std::string pre_executable_command,
+    const game& source,
     std::vector<std::string> categories) 
 {
-    std::unique_ptr<game_blob> blob = std::make_unique<game_blob>(single_file, executable, name, post_executable_command, pre_executable_command);
+    auto blob = std::make_unique<game_blob>(source);
+    const auto& executable = source.executable;
     auto addFile = [&](const std::filesystem::path& source, std::string stored_path) {
         std::ifstream input(source, std::ios::binary);
         if (!input) {
@@ -497,7 +505,7 @@ void game_db::addGameBlob (
     };
 
     std::error_code error;
-    if (single_file) {
+    if (source.single_file) {
         if (!std::filesystem::is_regular_file(executable, error) || error) {
             throw std::runtime_error("Game executable is not a regular file: " + executable.string());
         }
@@ -540,7 +548,7 @@ void game_db::exportPack (const std::vector<game*>& games,  std::vector<category
                 selected_categories.push_back(j.getName());
             }
         }
-        db.addGameBlob(i->single_file, i->executable, i->name, i->post_executable_command, i->pre_executable_command, std::move(selected_categories));
+        db.addGameBlob(*i, std::move(selected_categories));
     }
     db.save(pack_name);
 }

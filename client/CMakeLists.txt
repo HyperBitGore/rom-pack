@@ -9,17 +9,9 @@ set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-set(SDL_STATIC ON CACHE BOOL "" FORCE)
-set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-set(SDL_PIPEWIRE OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(
-    SDL2
-    GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-    GIT_TAG release-2.30.9
-    GIT_SHALLOW TRUE
-)
-FetchContent_MakeAvailable(SDL2)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+pkg_check_modules(SDL2_IMAGE REQUIRED IMPORTED_TARGET SDL2_image)
 
 set(BUILD_CURL_EXE OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
@@ -75,11 +67,10 @@ add_library(imgui STATIC
 target_include_directories(imgui PUBLIC
     ${imgui_SOURCE_DIR}
     ${imgui_SOURCE_DIR}/backends
-    ${sdl2_SOURCE_DIR}/include
 )
 
 target_link_libraries(imgui PUBLIC
-    SDL2::SDL2-static
+    PkgConfig::SDL2
     OpenGL::GL
 )
 
@@ -88,6 +79,7 @@ add_executable(client ${CMAKE_CURRENT_SOURCE_DIR}/client.cpp
     request.cpp
     pages.hpp
     pages.cpp
+    cover.cpp
     current_page.hpp
     current_page.cpp
     database.hpp
@@ -101,6 +93,7 @@ add_executable(client ${CMAKE_CURRENT_SOURCE_DIR}/client.cpp
 )
 target_link_libraries(client PRIVATE
     imgui
+    PkgConfig::SDL2_IMAGE
     CURL::libcurl
     nlohmann_json::nlohmann_json
     portable_file_dialogs

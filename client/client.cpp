@@ -2,6 +2,7 @@
 
 #include <SDL.h>
 #include <SDL_opengl.h>
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -17,8 +18,9 @@
 // Pages just use virtual classes and a unique_ptr in main, factory function that populates it??
 
 // TODO
-//  - game images
-//  - export categories/games from command line args
+//  - progress bar for long imports/exports, so move to seperate thread
+//  - seperate thread for game launches as well
+//  - lzma support for exports
 
 static void apply_theme() {
     ImGui::StyleColorsDark();
@@ -63,12 +65,74 @@ static void apply_theme() {
     fonts->AddFontDefault(&font);
 }
 
-int main(int, char**) {
+std::string cliHelp () {
+    return
+    "-x -- export games from local rom.pack\ninput game names as list after -x, like this: -x <new_pack_name> <game_name> <game_name> ...\n"
+    "-c -- export categories from local rom.pack\ninput category names as list after -c, like this: -c <new_pack_name> <category_name> <category_name> ...\n";
+}
+
+void cliExportPackGames (std::string new_pack_name, std::vector<std::string> game_names) {
+    game_db& db = game_db::instance();
+    std::vector<game*> out_games;
+    for (auto& i : game_names) {
+        auto d = db.getGame(i);
+        if (d != nullptr) {
+            out_games.push_back(d);
+        } else {
+            std::cout << i << ", doesn't exist!\n";
+        }
+    }
+    game_db::exportPack(out_games, {}, new_pack_name);
+}
+
+void cliExportPackCategories (std::string new_pack_name, std::vector<std::string> category_names) {
+    game_db& db = game_db::instance();
+    std::vector<category> out_categories;
+    std::vector<game*> out_games;
+    for (auto& name : category_names) {
+        auto it = std::find_if(db.getCategories().begin(), db.getCategories().end(),
+            [&name](const category& category) {
+                return category.getName() == name;
+            });
+        if (it == db.getCategories().end()) {
+            std::cout << name << ", doesn't exist!\n";
+            continue;
+        }
+        out_categories.push_back(*it);
+        for (auto* game : it->getGames()) {
+            if (std::find(out_games.begin(), out_games.end(), game) == out_games.end()) {
+                out_games.push_back(game);
+            }
+        }
+    }
+    game_db::exportPack(out_games, std::move(out_categories), new_pack_name);
+}
+
+int main(int argv, char* argc[]) {
     game_db& db = game_db::instance();
     try {
         db.load();
     } catch (std::runtime_error e) {
         std::cerr << e.what() << "\n";
+    }
+    if (argv > 1) {
+        std::vector<std::string> args;
+        for (size_t i = 1; i < argv; i++) {
+            std::string str(argc[i]);
+            std::erase(str, '"');
+            args.push_back(str);
+        }
+        if (args.size() >= 3 && args[0] == "-x") {
+            // export
+            std::vector<std::string> game_names(args.begin() + 2, args.end());
+            cliExportPackGames(args[1], game_names);
+        } else if (args.size() >= 3 && args[0] == "-c") {
+            std::vector<std::string> category_names(args.begin() + 2, args.end());
+            cliExportPackCategories(args[1], category_names);
+        } else {
+            std::cout << cliHelp();
+        }
+        return 0;
     }
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER) != 0) {
         std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
@@ -151,6 +215,7 @@ int main(int, char**) {
         }
     }
 
+    current_page::instance().clear();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext();
