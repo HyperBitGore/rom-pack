@@ -53,6 +53,7 @@ target_include_directories(portable_file_dialogs INTERFACE
 )
 
 find_package(OpenGL REQUIRED)
+find_package(Threads REQUIRED)
 
 add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp
@@ -92,9 +93,14 @@ add_executable(client ${CMAKE_CURRENT_SOURCE_DIR}/client.cpp
     elements/button.cpp
 )
 target_link_libraries(client PRIVATE
+    Threads::Threads
     imgui
     PkgConfig::SDL2_IMAGE
     CURL::libcurl
     nlohmann_json::nlohmann_json
     portable_file_dialogs
 )
+
+add_executable(loading_test EXCLUDE_FROM_ALL tests/loading_test.cpp database.cpp)
+target_include_directories(loading_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(loading_test PRIVATE Threads::Threads)

@@ -3,7 +3,9 @@
 #include <SDL.h>
 #include <SDL_opengl.h>
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 
@@ -18,7 +20,6 @@
 // Pages just use virtual classes and a unique_ptr in main, factory function that populates it??
 
 // TODO
-//  - progress bar for long imports/exports, so move to seperate thread
 //  - seperate thread for game launches as well
 //  - lzma support for exports
 
@@ -110,12 +111,12 @@ void cliExportPackCategories (std::string new_pack_name, std::vector<std::string
 
 int main(int argv, char* argc[]) {
     game_db& db = game_db::instance();
-    try {
-        db.load();
-    } catch (std::runtime_error e) {
-        std::cerr << e.what() << "\n";
-    }
     if (argv > 1) {
+        try {
+            db.load();
+        } catch (const std::runtime_error& e) {
+            std::cerr << e.what() << "\n";
+        }
         std::vector<std::string> args;
         for (size_t i = 1; i < argv; i++) {
             std::string str(argc[i]);
@@ -178,10 +179,18 @@ int main(int argv, char* argc[]) {
 
     ImGui_ImplSDL2_InitForOpenGL(window, gl_context);
     ImGui_ImplOpenGL3_Init("#version 330");
-    {
-        current_page& current_page = current_page::instance();
-        current_page.set_page(pages::constructGameListPage());
+    current_page& current_page = current_page::instance();
+    std::future<void> loading;
+    std::string load_error;
+    try {
+        loading = std::async(std::launch::async, [&db] { db.load(); });
+    } catch (const std::exception& e) {
+        load_error = e.what();
+        std::cerr << load_error << "\n";
     }
+    current_page.set_page(loading.valid()
+        ? pages::constructLoadingBarPage()
+        : pages::constructGameListPage());
     bool running = true;
     while (running) {
         SDL_Event event;
@@ -199,8 +208,30 @@ int main(int argv, char* argc[]) {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
         ImGui::NewFrame();
-        current_page& current_page = current_page::instance();
+        if (loading.valid() &&
+            loading.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try {
+                loading.get();
+            } catch (const std::exception& e) {
+                load_error = e.what();
+                std::cerr << load_error << "\n";
+            }
+            current_page.clear();
+            current_page.set_page(pages::constructGameListPage());
+        }
         current_page.render();
+        if (!load_error.empty()) {
+            ImGui::OpenPopup("Loading failed");
+        }
+        if (ImGui::BeginPopupModal("Loading failed", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextUnformatted(load_error.c_str());
+            if (ImGui::Button("OK")) {
+                load_error.clear();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+        
         ImGui::Render();
         int display_width = 0;
         int display_height = 0;
@@ -215,7 +246,15 @@ int main(int argv, char* argc[]) {
         }
     }
 
-    current_page::instance().clear();
+    if (loading.valid()) {
+        try {
+            loading.get();
+        } catch (const std::exception& e) {
+            std::cerr << e.what() << "\n";
+        }
+    }
+    current_page.wait_for_operation();
+    current_page.clear();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext();

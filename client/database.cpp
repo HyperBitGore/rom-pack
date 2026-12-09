@@ -1,7 +1,7 @@
 #include "database.hpp"
 #include <algorithm>
+#include <array>
 #include <fstream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -27,6 +27,7 @@ void appendString (std::vector<uint8_t>& output, const std::string& value) {
 void game_db::loadPack (std::filesystem::path path) {
      std::ifstream file;
     file.open(path, std::ios::binary);
+    load_percent.store(0.0f);
     if (!file) {
         throw std::runtime_error("Can't open rom.pack file!");
     }
@@ -119,6 +120,8 @@ void game_db::loadPack (std::filesystem::path path) {
         }
         games.back()->cover = std::move(cover);
         game_map.emplace(games.back()->name, games.back().get());
+        // Reserve one work unit for categories; only successful loads reach 100%.
+        load_percent.store(100.0 * (i + 1) / (static_cast<double>(game_count) + 1.0));
     }
     const size_t category_count = readValue.operator()<size_t>();
     ensureAvailable(category_count);
@@ -143,6 +146,7 @@ void game_db::loadPack (std::filesystem::path path) {
         }
     }
     file.close();
+    load_percent.store(100.0f);
 }
 
 namespace {
@@ -198,10 +202,12 @@ void extractGame (game_blob& blob, const std::filesystem::path& root,
 }
 }
 
-void game_db::importPack (const std::filesystem::path& path) {
+void game_db::importPack (const std::filesystem::path& path, std::atomic<float>* progress) {
     namespace fs = std::filesystem;
+    if (progress) progress->store(0.0f);
     game_db incoming;
     incoming.loadPack(path);
+    if (progress) progress->store(25.0f);
 
     auto merged_categories = categories;
     decltype(game_map) merged_index;
@@ -222,7 +228,9 @@ void game_db::importPack (const std::filesystem::path& path) {
         if (fs::create_directory(directory)) break;
     }
     try {
+        size_t completed = 0;
         for (auto& entry : incoming.games) {
+            if (progress) progress->store(25.0f + 50.0f * completed++ / incoming.games.size());
             if (merged_index.contains(entry->name)) continue;
             if (auto* blob = dynamic_cast<game_blob*>(entry.get())) {
                 extractGame(*blob, root, created);
@@ -241,6 +249,7 @@ void game_db::importPack (const std::filesystem::path& path) {
         }
         categories.swap(merged_categories);
         try {
+            if (progress) progress->store(75.0f);
             auto staged = directory / "library.tmp";
             save(staged.string());
             fs::rename(staged, "rom.pack");
@@ -258,6 +267,7 @@ void game_db::importPack (const std::filesystem::path& path) {
     game_map.swap(merged_index);
     std::error_code ignored;
     fs::remove(directory, ignored);
+    if (progress) progress->store(100.0f);
 }
 
 void game_db::load () {
@@ -484,7 +494,8 @@ std::vector<uint8_t> game_blob::serialize () {
 
 void game_db::addGameBlob (
     const game& source,
-    std::vector<std::string> categories) 
+    std::vector<std::string> categories,
+    const std::function<void(size_t)>& on_read)
 {
     auto blob = std::make_unique<game_blob>(source);
     const auto& executable = source.executable;
@@ -493,15 +504,17 @@ void game_db::addGameBlob (
         if (!input) {
             throw std::runtime_error("Can't open game file: " + source.string());
         }
-        std::vector<char> contents(
-            (std::istreambuf_iterator<char>(input)),
-            std::istreambuf_iterator<char>()
-        );
-        if (input.bad()) {
+        blob->files.emplace_back(std::move(stored_path), blob->data.size());
+        std::array<char, 64 * 1024> buffer;
+        while (input) {
+            input.read(buffer.data(), buffer.size());
+            const auto count = input.gcount();
+            blob->data.insert(blob->data.end(), buffer.data(), buffer.data() + count);
+            if (on_read && count > 0) on_read(static_cast<size_t>(count));
+        }
+        if (input.bad() || !input.eof()) {
             throw std::runtime_error("Can't read game file: " + source.string());
         }
-        blob->files.emplace_back(std::move(stored_path), blob->data.size());
-        blob->data.insert(blob->data.end(), contents.begin(), contents.end());
     };
 
     std::error_code error;
@@ -536,7 +549,30 @@ void game_db::addGameBlob (
     }
 }
 
-void game_db::exportPack (const std::vector<game*>& games,  std::vector<category> categories, const std::string pack_name) {
+void game_db::exportPack (const std::vector<game*>& games,  std::vector<category> categories, const std::string pack_name,
+                         std::atomic<float>* progress) {
+    if (progress) progress->store(0.0f);
+    long double total_bytes = 0;
+    long double completed_bytes = 0;
+    std::function<void(size_t)> on_read;
+    if (progress) {
+        for (const auto* game : games) {
+            if (game->single_file) {
+                total_bytes += std::filesystem::file_size(game->executable);
+            } else {
+                for (const auto& entry : std::filesystem::recursive_directory_iterator(game->executable)) {
+                    if (entry.is_regular_file()) total_bytes += entry.file_size();
+                }
+            }
+        }
+        on_read = [&](size_t count) {
+            completed_bytes += count;
+            if (total_bytes > 0) {
+                // Only successful saving may report 100%, even if source files grow.
+                progress->store(static_cast<float>(std::min(99.0L, 100.0L * completed_bytes / total_bytes)));
+            }
+        };
+    }
     game_db db;
     for (auto& i : categories) {
         db.categories.emplace_back(i.getName());
@@ -548,7 +584,8 @@ void game_db::exportPack (const std::vector<game*>& games,  std::vector<category
                 selected_categories.push_back(j.getName());
             }
         }
-        db.addGameBlob(*i, std::move(selected_categories));
+        db.addGameBlob(*i, std::move(selected_categories), on_read);
     }
     db.save(pack_name);
+    if (progress) progress->store(100.0f);
 }

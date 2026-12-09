@@ -1,9 +1,11 @@
 #pragma once
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <atomic>
 
 class game {
     private:
@@ -80,13 +82,15 @@ class game_db {
     std::vector<std::unique_ptr<game>> games;
     std::unordered_map<std::string, game*> game_map;
     std::vector<category> categories;
+    std::atomic<float> load_percent{0.0f};
     bool categoryNameAvailable (const std::string& name) const;
     void removeFromCategories (const game& game);
     void assignCategories (game* game, const std::vector<bool>& selected);
     void save(std::string file_name);
     void addGameBlob (
         const game& source,
-        std::vector<std::string> categories
+        std::vector<std::string> categories,
+        const std::function<void(size_t)>& on_read
         );
     void loadPack (std::filesystem::path path);
     public:
@@ -95,7 +99,10 @@ class game_db {
         return cur_p;
     }
     void load ();
-    void importPack (const std::filesystem::path& path);
+    float getLoadPercent () const {
+        return load_percent.load();
+    }
+    void importPack (const std::filesystem::path& path, std::atomic<float>* progress = nullptr);
     void save ();
     const std::vector<std::unique_ptr<game>>& get_games () const {
         return games;
@@ -125,5 +132,6 @@ class game_db {
         auto it = game_map.find(name);
         return (it != game_map.end()) ? it->second : nullptr;
     }
-    static void exportPack (const std::vector<game*>& games, std::vector<category> categories, const std::string pack_name);
+    static void exportPack (const std::vector<game*>& games, std::vector<category> categories, const std::string pack_name,
+                            std::atomic<float>* progress = nullptr);
 };

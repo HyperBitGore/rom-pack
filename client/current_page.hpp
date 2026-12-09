@@ -1,6 +1,9 @@
 #pragma once
 
 #include "elements/elements.hpp"
+#include <atomic>
+#include <functional>
+#include <future>
 #include <memory>
 
 class current_page {
@@ -17,6 +20,11 @@ class current_page {
         set_page(std::move(previous));
     }
     void render ();
+    void start_operation (std::string label, std::function<void(std::atomic<float>&)> task);
+    void wait_for_operation ();
+    bool operation_active () const {
+        return operation.valid() || static_cast<bool>(pending_operation);
+    }
     bool run = true;
     void clear () {
         previous.reset();
@@ -27,6 +35,11 @@ class current_page {
     std::unique_ptr<elements> page_elements;
     std::unique_ptr<elements> next_page;
     std::unique_ptr<elements> previous;
+    std::atomic<float> operation_progress{0.0f};
+    std::future<void> operation;
+    std::function<void(std::atomic<float>&)> pending_operation;
+    std::string operation_label;
+    std::string operation_error;
     current_page () {};
     current_page (const current_page& c) = delete;
     current_page& operator=(const current_page& c) = delete;

@@ -98,11 +98,13 @@ std::unique_ptr<popup> pages::constructGamePopup (game* original) {
 }
 
 class game_list final : public item {
+    // Busy pages read only cached sections and game objects that import preserves.
     std::vector<std::pair<std::string, std::vector<game*>>> sections;
     std::unordered_map<game*, cover_texture> covers;
+    bool read_only;
 
 public:
-    game_list () {
+    explicit game_list (bool read_only = false) : read_only(read_only) {
         auto& db = game_db::instance();
         for (auto& category : db.getCategories()) {
             sections.emplace_back(category.getName(), category.getGames());
@@ -123,6 +125,7 @@ public:
             current_page& current_page = current_page::instance();
             current_page.run = false;
         }
+        ImGui::BeginDisabled(read_only);
         for (const char* action : {"Add Game", "Settings"}) {
             const auto& style = ImGui::GetStyle();
             if (ImGui::GetItemRectMax().x + style.ItemSpacing.x +
@@ -135,7 +138,7 @@ public:
             }
         }
         ImGui::SetNextWindowPos({ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y}, ImGuiCond_Appearing);
-        if (ImGui::BeginPopup("Settings")) {
+        if (!read_only && ImGui::BeginPopup("Settings")) {
             if (ImGui::MenuItem("Export")) {
                 current_page::instance().set_page(pages::constructExportGamesPage());
             }
@@ -148,6 +151,7 @@ public:
                 ImGui::OpenPopup(category_manager_title);
             }
         }
+        ImGui::EndDisabled();
         ImGui::Spacing();
 
         const int columns = std::clamp(
@@ -167,6 +171,7 @@ public:
                         &covers.try_emplace(entry, entry->cover).first->second;
                     const bool has_image = cover && cover->id;
                     bool clicked;
+                    ImGui::BeginDisabled(read_only);
                     if (has_image) {
                         const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().FramePadding.x);
                         const float scale = std::min(width / cover->width, 120.0f / cover->height);
@@ -177,6 +182,7 @@ public:
                     if (clicked) {
                         current_page::instance().set_page(pages::constructGameDetailsPage(entry));
                     }
+                    ImGui::EndDisabled();
                     if ((has_image || ImGui::CalcTextSize(label.c_str(), nullptr, true).x +
                         2 * ImGui::GetStyle().FramePadding.x > ImGui::GetItemRectSize().x) &&
                         ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
@@ -237,11 +243,13 @@ std::unique_ptr<popup> pages::constructCategoryManager () {
     return modal;
 }
 
-std::unique_ptr<elements> pages::constructGameListPage () {
+std::unique_ptr<elements> pages::constructGameListPage (bool read_only) {
     auto page = std::make_unique<elements>();
-    page->addItem(std::make_unique<game_list>());
-    page->addItem(constructGamePopup());
-    page->addItem(constructCategoryManager());
+    page->addItem(std::make_unique<game_list>(read_only));
+    if (!read_only) {
+        page->addItem(constructGamePopup());
+        page->addItem(constructCategoryManager());
+    }
     return page;
 }
 
@@ -403,13 +411,14 @@ std::unique_ptr<elements> pages::constructExportGamesPage () {
             }
         }
         try {
-            game_db::exportPack(out, std::move(selected_categories), name);
+            current_page::instance().start_operation("Exporting pack...",
+                [out = std::move(out), categories = std::move(selected_categories), name](std::atomic<float>& progress) {
+                    game_db::exportPack(out, categories, name, &progress);
+                });
         } catch (const std::exception& e) {
             status->setText("Export failed: " + std::string(e.what()));
             return false;
         }
-        current_page& current_page = current_page::instance();
-        current_page.set_page(constructGameListPage());
         return true;
     };
     const click_handler enable_categories = [p = page.get()] {
@@ -462,15 +471,31 @@ std::unique_ptr<elements> pages::constructImportGamePackPage () {
     form->addItem(std::make_unique<button<click_handler>>("Cancel", 100.0f, 40.0f, back_click));
     form->on_path_chosen = [f = form.get()] {
         try {
-            game_db::instance().importPack(f->executable);
+            current_page::instance().start_operation("Importing pack...",
+                [path = f->executable](std::atomic<float>& progress) {
+                    game_db::instance().importPack(path, &progress);
+                });
         } catch (const std::exception& e) {
             pfd::message("Import failed", e.what(), pfd::choice::ok, pfd::icon::error).result();
             return false;
         }
-        current_page::instance().set_page(constructGameListPage());
         return true;
     };
     page->addItem(std::move(form));
 
+    return page;
+}
+
+class loading_bar final : public item {
+public:
+    void render() override {
+        ImGui::TextUnformatted("Loading library...");
+        ImGui::ProgressBar(game_db::instance().getLoadPercent() / 100.0f);
+    }
+};
+
+std::unique_ptr<elements> pages::constructLoadingBarPage () {
+    auto page = std::make_unique<elements>();
+    page->addItem(std::make_unique<loading_bar>());
     return page;
 }
