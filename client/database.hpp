@@ -6,6 +6,9 @@
 #include <unordered_map>
 #include <vector>
 #include <atomic>
+#include <lzma.h>
+
+using file_progress_callback = std::function<void(const std::string&)>;
 
 class game {
     private:
@@ -51,6 +54,12 @@ class game_blob : public game {
     std::vector<uint8_t> serialize () override;
 };
 
+class game_blob_lzma : public game_blob {
+    public:
+    explicit game_blob_lzma(const game& source) : game_blob(source) {}
+    std::vector<uint8_t> serialize () override;
+};
+
 class category {
     private:
     std::unordered_map<std::string, game*> games;
@@ -86,13 +95,15 @@ class game_db {
     bool categoryNameAvailable (const std::string& name) const;
     void removeFromCategories (const game& game);
     void assignCategories (game* game, const std::vector<bool>& selected);
-    void save(std::string file_name);
+    void save(std::string file_name, const file_progress_callback& on_file = {});
     void addGameBlob (
         const game& source,
         std::vector<std::string> categories,
-        const std::function<void(size_t)>& on_read
+        const std::function<void(size_t)>& on_read,
+        bool compress,
+        const file_progress_callback& on_file
         );
-    void loadPack (std::filesystem::path path);
+    void loadPack (std::filesystem::path path, const file_progress_callback& on_file = {});
     public:
     static game_db& instance () {
         static game_db cur_p;
@@ -102,7 +113,11 @@ class game_db {
     float getLoadPercent () const {
         return load_percent.load();
     }
-    void importPack (const std::filesystem::path& path, std::atomic<float>* progress = nullptr);
+    void importPack (
+        const std::filesystem::path& path,
+        std::atomic<float>* progress = nullptr,
+        const file_progress_callback& on_file = {}
+    );
     void save ();
     const std::vector<std::unique_ptr<game>>& get_games () const {
         return games;
@@ -133,5 +148,6 @@ class game_db {
         return (it != game_map.end()) ? it->second : nullptr;
     }
     static void exportPack (const std::vector<game*>& games, std::vector<category> categories, const std::string pack_name,
-                            std::atomic<float>* progress = nullptr);
+                            std::atomic<float>* progress = nullptr, bool compress = false,
+                            const file_progress_callback& on_file = {});
 };

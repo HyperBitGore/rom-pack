@@ -12,8 +12,14 @@ void current_page::start_operation (std::string label, std::function<void(std::a
     auto page = pages::constructGameListPage(true);
     operation_label = std::move(label);
     operation_progress.store(0.0f);
+    set_operation_file({});
     pending_operation = std::move(task);
     set_page(std::move(page));
+}
+
+void current_page::set_operation_file (std::string file_name) {
+    std::lock_guard lock(operation_file_mutex);
+    operation_file = std::move(file_name);
 }
 
 void current_page::wait_for_operation () {
@@ -38,7 +44,7 @@ void current_page::render () {
     }
 
     const auto display = ImGui::GetIO().DisplaySize;
-    const float footer_height = ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().WindowPadding.y;
+    const float footer_height = 2 * ImGui::GetFrameHeight() + 3 * ImGui::GetStyle().WindowPadding.y;
     ImGui::SetNextWindowPos({0.0f, 0.0f});
     ImGui::SetNextWindowSize({display.x, display.y - (operation_active() ? footer_height : 0.0f)});
     ImGui::Begin(
@@ -78,6 +84,14 @@ void current_page::render () {
             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
         const float progress = operation_progress.load();
         const auto label = operation_label + " " + std::to_string(static_cast<int>(progress)) + "%";
+        std::string file_name;
+        {
+            std::lock_guard lock(operation_file_mutex);
+            file_name = operation_file;
+        }
+        if (!file_name.empty()) {
+            ImGui::Text("File: %s", file_name.c_str());
+        }
         ImGui::ProgressBar(progress / 100.0f, {-1, 0}, label.c_str());
         ImGui::End();
     }

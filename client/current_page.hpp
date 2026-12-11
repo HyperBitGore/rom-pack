@@ -5,6 +5,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 
 class current_page {
     public:
@@ -21,6 +22,7 @@ class current_page {
     }
     void render ();
     void start_operation (std::string label, std::function<void(std::atomic<float>&)> task);
+    void set_operation_file (std::string file_name);
     void wait_for_operation ();
     bool operation_active () const {
         return operation.valid() || static_cast<bool>(pending_operation);
@@ -39,6 +41,8 @@ class current_page {
     std::future<void> operation;
     std::function<void(std::atomic<float>&)> pending_operation;
     std::string operation_label;
+    mutable std::mutex operation_file_mutex;
+    std::string operation_file;
     std::string operation_error;
     current_page () {};
     current_page (const current_page& c) = delete;

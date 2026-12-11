@@ -266,6 +266,13 @@ public:
     }
 };
 
+void launchGame (std::string launch_command) {
+    std::thread worker([command = std::move(launch_command)]() {
+        std::system(command.c_str());
+    });
+    worker.detach();
+}
+
 std::unique_ptr<elements> pages::constructGameDetailsPage (game* game) {
     auto page = std::make_unique<elements>();
     if (!game->cover.empty()) page->addItem(std::make_unique<details_cover>(game->cover));
@@ -282,7 +289,7 @@ std::unique_ptr<elements> pages::constructGameDetailsPage (game* game) {
         if (!game->post_executable_command.empty()) {
             combined += " " + game->post_executable_command;
         }
-        std::system(combined.c_str());
+        launchGame(combined);
         return true;
     };
     
@@ -384,9 +391,11 @@ std::unique_ptr<elements> pages::constructExportGamesPage () {
         }
         checkboxlist* list_ptr = reinterpret_cast<checkboxlist*>(p->getItem("list"));
         checkbox<click_handler>* ptr2 = reinterpret_cast<checkbox<click_handler>*>(p->getItem("enable-cats"));
+        checkbox<click_handler>* compress_ptr = reinterpret_cast<checkbox<click_handler>*>(p->getItem("compress-games"));
         checkboxlist* category_list_ptr = reinterpret_cast<checkboxlist*>(p->getItem("cat-list"));
         auto checked = list_ptr->getChecked();
         bool get_cats = ptr2->getEnabled();
+        bool compress = compress_ptr->getEnabled();
         auto checked_categories = category_list_ptr->getChecked();
         std::vector<game*> out;
         for (size_t i = 0; i < checked.size(); i++) {
@@ -412,8 +421,18 @@ std::unique_ptr<elements> pages::constructExportGamesPage () {
         }
         try {
             current_page::instance().start_operation("Exporting pack...",
-                [out = std::move(out), categories = std::move(selected_categories), name](std::atomic<float>& progress) {
-                    game_db::exportPack(out, categories, name, &progress);
+                [out = std::move(out), categories = std::move(selected_categories), name, compress,
+                 current = &current_page::instance()](std::atomic<float>& progress) {
+                    game_db::exportPack(
+                        out,
+                        categories,
+                        name,
+                        &progress,
+                        compress,
+                        [current](const std::string& file_name) {
+                            current->set_operation_file(file_name);
+                        }
+                    );
                 });
         } catch (const std::exception& e) {
             status->setText("Export failed: " + std::string(e.what()));
@@ -436,6 +455,9 @@ std::unique_ptr<elements> pages::constructExportGamesPage () {
     page->addItem(std::make_unique<checkbox<click_handler>>(
         "Enable Categories", enable_categories, false
     ), "enable-cats");
+    page->addItem(std::make_unique<checkbox<click_handler>>(
+        "Compress games with LZMA", [] { return true; }, false
+    ), "compress-games");
     page->addItem(std::make_unique<checkboxlist>(0, 200, cat_names, "cat-list", false), "cat-list");
     page->addItem(std::move(filename));
     page->addItem(std::move(message));
@@ -472,8 +494,14 @@ std::unique_ptr<elements> pages::constructImportGamePackPage () {
     form->on_path_chosen = [f = form.get()] {
         try {
             current_page::instance().start_operation("Importing pack...",
-                [path = f->executable](std::atomic<float>& progress) {
-                    game_db::instance().importPack(path, &progress);
+                [path = f->executable, current = &current_page::instance()](std::atomic<float>& progress) {
+                    game_db::instance().importPack(
+                        path,
+                        &progress,
+                        [current](const std::string& file_name) {
+                            current->set_operation_file(file_name);
+                        }
+                    );
                 });
         } catch (const std::exception& e) {
             pfd::message("Import failed", e.what(), pfd::choice::ok, pfd::icon::error).result();

@@ -12,6 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
 pkg_check_modules(SDL2_IMAGE REQUIRED IMPORTED_TARGET SDL2_image)
+pkg_check_modules(LZMA REQUIRED IMPORTED_TARGET liblzma)
 
 set(BUILD_CURL_EXE OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
@@ -99,8 +100,5 @@ target_link_libraries(client PRIVATE
     CURL::libcurl
     nlohmann_json::nlohmann_json
     portable_file_dialogs
+    PkgConfig::LZMA
 )
-
-add_executable(loading_test EXCLUDE_FROM_ALL tests/loading_test.cpp database.cpp)
-target_include_directories(loading_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(loading_test PRIVATE Threads::Threads)

@@ -20,8 +20,9 @@
 // Pages just use virtual classes and a unique_ptr in main, factory function that populates it??
 
 // TODO
-//  - seperate thread for game launches as well
-//  - lzma support for exports
+//  - igdb image download
+//  - deslopify the loading screen
+//  - fix broken exports, only exports one
 
 static void apply_theme() {
     ImGui::StyleColorsDark();
