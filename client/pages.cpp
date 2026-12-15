@@ -517,13 +517,17 @@ std::unique_ptr<elements> pages::constructImportGamePackPage () {
 class loading_bar final : public item {
 public:
     void render() override {
-        ImGui::TextUnformatted("Loading library...");
-        ImGui::ProgressBar(game_db::instance().getLoadPercent() / 100.0f);
+        ImGui::SeparatorText("Loading library");
+        ImGui::ProgressBar(game_db::instance().getLoadPercent() / 100.0f, {-1, 0});
     }
 };
 
 std::unique_ptr<elements> pages::constructLoadingBarPage () {
     auto page = std::make_unique<elements>();
+    page->addItem(std::make_unique<button<click_handler>>("Quit", 0, 0, [] {
+        current_page::instance().run = false;
+        return true;
+    }));
     page->addItem(std::make_unique<loading_bar>());
     return page;
 }

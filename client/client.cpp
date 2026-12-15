@@ -1,5 +1,4 @@
 #include <cstdio>
-
 #include <SDL.h>
 #include <SDL_opengl.h>
 #include <algorithm>
@@ -8,7 +7,6 @@
 #include <future>
 #include <iostream>
 #include <stdexcept>
-
 #include "database.hpp"
 #include "imgui.h"
 #include "backends/imgui_impl_opengl3.h"
@@ -16,13 +14,8 @@
 #include "current_page.hpp"
 #include "pages.hpp"
 
-// Bridge for gui elements?, elements themselves are decorated hierachy, Bridge is just a blob of them
-// Pages just use virtual classes and a unique_ptr in main, factory function that populates it??
-
 // TODO
-//  - igdb image download
-//  - deslopify the loading screen
-//  - fix broken exports, only exports one
+//  - streaming file exports/imports
 
 static void apply_theme() {
     ImGui::StyleColorsDark();

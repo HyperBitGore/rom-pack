@@ -131,23 +131,23 @@ void game_db::loadPack (std::filesystem::path path, const file_progress_callback
                 const size_t uncompressed_size = readValue.operator()<size_t>();
                 const auto compressed_data = readBytes(readValue.operator()<size_t>());
                 blob->data.resize(uncompressed_size);
-                uint64_t memory_limit = UINT64_MAX;
-                size_t input_pos = 0;
-                size_t output_pos = 0;
-                const auto result = lzma_stream_buffer_decode(
-                    &memory_limit,
-                    0,
-                    nullptr,
-                    compressed_data.data(),
-                    &input_pos,
-                    compressed_data.size(),
-                    blob->data.data(),
-                    &output_pos,
-                    blob->data.size()
-                );
-                if (result != LZMA_OK ||
-                    input_pos != compressed_data.size() ||
-                    output_pos != blob->data.size()) {
+                lzma_mt options{};
+                options.threads = std::max(1u, std::thread::hardware_concurrency());
+                options.memlimit_threading = lzma_physmem() / 4;
+                options.memlimit_stop = UINT64_MAX;
+                lzma_stream stream = LZMA_STREAM_INIT;
+                auto result = lzma_stream_decoder_mt(&stream, &options);
+                stream.next_in = compressed_data.data();
+                stream.avail_in = compressed_data.size();
+                stream.next_out = blob->data.data();
+                stream.avail_out = blob->data.size();
+                while (result == LZMA_OK) {
+                    result = lzma_code(&stream, LZMA_FINISH);
+                }
+                const bool valid = result == LZMA_STREAM_END &&
+                                   stream.avail_in == 0 && stream.avail_out == 0;
+                lzma_end(&stream);
+                if (!valid) {
                     throw std::runtime_error("Invalid compressed game blob!");
                 }
             }
