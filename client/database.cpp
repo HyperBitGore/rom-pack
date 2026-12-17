@@ -120,17 +120,23 @@ void game_db::loadPack (std::filesystem::path path, const file_progress_callback
             blob->files.reserve(file_count);
             for (size_t j = 0; j < file_count; j++) {
                 auto name = readLengthEncodedString();
-                blob->files.emplace_back(std::move(name), readValue.operator()<size_t>());
+                blob->files.push_back({
+                 std::move(name),
+                 {},
+                 readValue.operator()<size_t>()
+                });
             }
             const bool compressed =
                 type == block_type::COMPRESSED_BLOB ||
                 type == block_type::COMPRESSED_BLOB_COVER;
             if (!compressed) {
                 blob->data = readBytes(readValue.operator()<size_t>());
+                blob->size = blob->data.size();
             } else {
                 const size_t uncompressed_size = readValue.operator()<size_t>();
                 const auto compressed_data = readBytes(readValue.operator()<size_t>());
                 blob->data.resize(uncompressed_size);
+                blob->size = uncompressed_size;
                 lzma_mt options{};
                 options.threads = std::max(1u, std::thread::hardware_concurrency());
                 options.memlimit_threading = lzma_physmem() / 4;
@@ -192,12 +198,12 @@ void extractGame (game_blob& blob, const std::filesystem::path& root,
                   const file_progress_callback& on_file) {
     namespace fs = std::filesystem;
     if ((blob.single_file && blob.files.size() != 1) ||
-        (blob.files.empty() ? !blob.data.empty() : blob.files.front().second != 0)) {
+        (blob.files.empty() ? blob.size != 0 : blob.files.front().offset != 0)) {
         throw std::runtime_error("Invalid game file table!");
     }
     auto source = blob.executable.lexically_normal();
     if (!source.has_filename()) source = source.parent_path();
-    fs::path name = blob.single_file ? fs::path(blob.files.front().first) : source.filename();
+    fs::path name = blob.single_file ? fs::path(blob.files.front().local) : source.filename();
     if (!blob.single_file && (name.empty() || name == ".")) name = blob.name;
     if (name.empty() || name != name.filename() || name == "." || name == ".." ||
         name.string().find('\0') != std::string::npos || name.string().find_first_of("\\:") != std::string::npos) {
@@ -212,13 +218,14 @@ void extractGame (game_blob& blob, const std::filesystem::path& root,
         created.push_back(std::move(owned_path));
     }
     for (size_t i = 0; i < blob.files.size(); ++i) {
-        const auto& [name, offset] = blob.files[i];
-        const auto end = i + 1 == blob.files.size() ? blob.data.size() : blob.files[i + 1].second;
-        fs::path relative{name};
+        const auto& entry = blob.files[i];
+        const auto end = i + 1 == blob.files.size() ? blob.size : blob.files[i + 1].offset;
+        fs::path relative{entry.local};
         if (relative.has_root_path() || !relative.has_filename() ||
-            name.find('\0') != std::string::npos || name.find_first_of("\\:") != std::string::npos ||
+            entry.local.find('\0') != std::string::npos ||
+            entry.local.find_first_of("\\:") != std::string::npos ||
             std::ranges::find(relative, "..") != relative.end() ||
-            offset > end || end > blob.data.size()) {
+            entry.offset > end || end > blob.size) {
             throw std::runtime_error("Invalid packed game file!");
         }
         auto output = blob.single_file ? blob.executable : blob.executable / relative;
@@ -230,8 +237,11 @@ void extractGame (game_blob& blob, const std::filesystem::path& root,
         }
         if (blob.single_file) created.push_back(std::move(owned_path));
         file.exceptions(std::ios::badbit | std::ios::failbit);
-        if (end != offset) {
-            file.write(reinterpret_cast<const char*>(blob.data.data() + offset), end - offset);
+        if (end != entry.offset) {
+            file.write(
+                reinterpret_cast<const char*>(blob.data.data() + entry.offset),
+                end - entry.offset
+            );
         }
         file.close();
         if (blob.single_file) {
@@ -317,7 +327,7 @@ void game_db::load () {
    loadPack("rom.pack");
 }
 void game_db::save(std::string file_name, const file_progress_callback& on_file) {
-     std::ofstream file;
+    std::ofstream file;
     file.open(file_name, std::ios::binary);
     if (!file) {
         throw std::runtime_error("Can't open rom.pack file!");
@@ -328,12 +338,8 @@ void game_db::save(std::string file_name, const file_progress_callback& on_file)
     file.write(reinterpret_cast<const char*>(&s), sizeof(s));
     for (const auto& i : games) {
         if (on_file) on_file(i->executable.string());
-        const std::vector<uint8_t> serialized = i->serialize();
-        if (on_file) on_file(file_name);
-        file.write(
-            reinterpret_cast<const char*>(serialized.data()),
-            serialized.size()
-        );
+        bool suc = i->serialize(file);
+        if (on_file && suc) on_file(file_name);
     }
     s = categories.size();
     file.write(reinterpret_cast<const char*>(&s), sizeof(s));
@@ -519,15 +525,17 @@ static std::vector<uint8_t> serializeGame(const game& entry, uint32_t type) {
     return out;
 }
 
-std::vector<uint8_t> game::serialize () {
+bool game::serialize (std::ostream& target) {
     uint32_t type = 0;
     if (!this->cover.empty()) {
         type = 2;
     }
-    return serializeGame(*this, type);
+    auto ser = serializeGame(*this, type);
+    target.write(reinterpret_cast<const char*>(ser.data()), ser.size());
+    return true;
 }
 
-std::vector<uint8_t> game_blob::serialize () {
+bool game_blob::serialize (std::ostream& target) {
     uint32_t type = 1;
     if (!this->cover.empty()) {
         type = 3;
@@ -535,17 +543,32 @@ std::vector<uint8_t> game_blob::serialize () {
     auto out = serializeGame(*this, type);
     const size_t file_count = files.size();
     appendValue(out, file_count);
-    for (const auto& [path, offset] : files) {
-        appendString(out, path);
-        appendValue(out, offset);
+    for (auto& i : files) {
+        appendString(out, i.local);
+        appendValue(out, i.offset);
     }
-    const size_t data_size = data.size();
-    appendValue(out, data_size);
-    out.insert(out.end(), data.begin(), data.end());
-    return out;
+    appendValue(out, size);
+    target.write(reinterpret_cast<const char*>(out.data()), out.size());
+    // read files in chunks and output to stream target
+    for (auto& i : files) {
+        std::ifstream file;
+        file.open(i.source, std::ios::binary);
+        if (!file) {
+            throw std::runtime_error("Failed to open blob file!");
+            return false;
+        }
+        std::array<char, 64 * 1024> buffer;
+        while (file) {
+            file.read(buffer.data(), buffer.size());
+            const auto count = file.gcount();
+            target.write(reinterpret_cast<const char*>(buffer.data()), count);
+        }
+        file.close();
+    }
+    return true;
 }
 
-std::vector<uint8_t> game_blob_lzma::serialize () {
+bool game_blob_lzma::serialize (std::ostream& target) {
     uint32_t type = static_cast<uint32_t>(block_type::COMPRESSED_BLOB);
     if (!this->cover.empty()) {
         type = static_cast<uint32_t>(block_type::COMPRESSED_BLOB_COVER);
@@ -553,9 +576,9 @@ std::vector<uint8_t> game_blob_lzma::serialize () {
     auto out = serializeGame(*this, type);
     const size_t file_count = files.size();
     appendValue(out, file_count);
-    for (const auto& [path, offset] : files) {
-        appendString(out, path);
-        appendValue(out, offset);
+    for (auto& i : files) {
+        appendString(out, i.local);
+        appendValue(out, i.offset);
     }
 
     lzma_mt options{};
@@ -569,33 +592,79 @@ std::vector<uint8_t> game_blob_lzma::serialize () {
     if (lzma_stream_encoder_mt(&stream, &options) != LZMA_OK) {
         throw std::runtime_error("LZMA compression failed!");
     }
-
-    std::vector<uint8_t> compressed;
     std::array<uint8_t, 1024 * 1024> output_buffer;
-    stream.next_in = data.data();
-    stream.avail_in = data.size();
-    lzma_ret result;
+    std::array<uint8_t, 1024 * 1024> read_buffer;
+    lzma_ret result = LZMA_OK;
+    auto addFile = [&] (std::filesystem::path path) {
+        std::ifstream file;
+        file.open(path, std::ios::binary);
+        if (!file) {
+            lzma_end(&stream);
+            throw std::runtime_error("Failed to open a lzma blob file!");
+        }
+        for (;;) {
+            file.read(reinterpret_cast<char*>(read_buffer.data()), read_buffer.size());
+            const std::streamsize bytes_read = file.gcount();
+            if (bytes_read > 0) {
+                stream.next_in = read_buffer.data();
+                stream.avail_in = static_cast<size_t>(bytes_read);
+                while (stream.avail_in != 0) {
+                    stream.next_out = output_buffer.data();
+                    stream.avail_out = output_buffer.size();
+                    result = lzma_code(&stream, LZMA_RUN);
+                    if (result != LZMA_OK) {
+                        lzma_end(&stream);
+                        throw std::runtime_error("LZMA compression failed!");
+                    }
+                    target.write(
+                        reinterpret_cast<const char*>(output_buffer.data()),
+                        output_buffer.size() - stream.avail_out
+                    );
+                }
+            }
+            if (file.eof()) break;
+            if (file.bad() || !file) {
+                lzma_end(&stream);
+                throw std::runtime_error("Failed to read a lzma blob file!");
+            }
+        }
+        file.close();
+    };
+    const size_t data_size = this->size;
+    appendValue(out, data_size);
+    target.write(reinterpret_cast<const char*>(out.data()), out.size());
+    std::streampos comp_pos = target.tellp();
+    size_t compressed_size = 0;
+    target.write(reinterpret_cast<const char*>(&compressed_size), sizeof(compressed_size));
+    const auto data_pos = target.tellp();
+    for (auto& i : files) {
+        addFile(i.source);
+    }
+
     do {
+        stream.next_in = nullptr;
+        stream.avail_in = 0;
         stream.next_out = output_buffer.data();
         stream.avail_out = output_buffer.size();
         result = lzma_code(&stream, LZMA_FINISH);
-        compressed.insert(
-            compressed.end(),
-            output_buffer.begin(),
-            output_buffer.begin() + (output_buffer.size() - stream.avail_out)
+        target.write(
+            reinterpret_cast<const char*>(output_buffer.data()),
+            output_buffer.size() - stream.avail_out
         );
     } while (result == LZMA_OK);
+
     lzma_end(&stream);
     if (result != LZMA_STREAM_END) {
         throw std::runtime_error("LZMA compression failed!");
     }
 
-    const size_t data_size = data.size();
-    appendValue(out, data_size);
-    const size_t compressed_size = compressed.size();
-    appendValue(out, compressed_size);
-    out.insert(out.end(), compressed.begin(), compressed.end());
-    return out;
+    const auto end_pos = target.tellp();
+    compressed_size = static_cast<size_t>(end_pos - data_pos);
+    target.seekp(comp_pos);
+    target.write(reinterpret_cast<const char*>(&compressed_size),
+             sizeof(compressed_size));
+    target.seekp(end_pos);
+    return true;
 }
 
 void game_db::addGameBlob (
@@ -614,21 +683,9 @@ void game_db::addGameBlob (
     const auto& executable = source.executable;
     auto addFile = [&](const std::filesystem::path& source, std::string stored_path) {
         if (on_file) on_file(source.string());
-        std::ifstream input(source, std::ios::binary);
-        if (!input) {
-            throw std::runtime_error("Can't open game file: " + source.string());
-        }
-        blob->files.emplace_back(std::move(stored_path), blob->data.size());
-        std::array<char, 64 * 1024> buffer;
-        while (input) {
-            input.read(buffer.data(), buffer.size());
-            const auto count = input.gcount();
-            blob->data.insert(blob->data.end(), buffer.data(), buffer.data() + count);
-            if (on_read && count > 0) on_read(static_cast<size_t>(count));
-        }
-        if (input.bad() || !input.eof()) {
-            throw std::runtime_error("Can't read game file: " + source.string());
-        }
+        blob->files.push_back({std::move(stored_path), source, blob->size});
+        size_t size = std::filesystem::file_size(source);
+        blob->size += size;
     };
 
     std::error_code error;
@@ -704,3 +761,63 @@ void game_db::exportPack (const std::vector<game*>& games,  std::vector<category
     db.save(pack_name, on_file);
     if (progress) progress->store(100.0f);
 }
+/*
+void game_db::exportPackStreaming (const std::vector<game*>& games, std::vector<category> categories, const std::string pack_name,
+                            std::atomic<float>* progress, bool compress,
+                            const file_progress_callback& on_file) {
+    if (progress) progress->store(0.0f);
+    long double total_bytes = 0;
+    long double completed_bytes = 0;
+    std::function<void(size_t)> on_read;
+    if (progress) {
+        for (const auto* game : games) {
+            if (game->single_file) {
+                total_bytes += std::filesystem::file_size(game->executable);
+            } else {
+                for (const auto& entry : std::filesystem::recursive_directory_iterator(game->executable)) {
+                    if (entry.is_regular_file()) total_bytes += entry.file_size();
+                }
+            }
+        }
+        on_read = [&](size_t count) {
+            completed_bytes += count;
+            if (total_bytes > 0) {
+                // Only successful saving may report 100%, even if source files grow.
+                progress->store(static_cast<float>(std::min(99.0L, 100.0L * completed_bytes / total_bytes)));
+            }
+        };
+    }
+    // do the saving ourselves
+    std::ofstream file;
+    file.open(pack_name, std::ios::binary);
+    if (!file) {
+        throw std::runtime_error("Can't open rom.pack file!");
+    }
+    file.exceptions(std::ios::badbit | std::ios::failbit);
+    file.write(packId.c_str(), packId.size());
+    size_t s = games.size();
+    file.write(reinterpret_cast<const char*>(&s), sizeof(s));
+    for (const auto& i : games) {
+        if (on_file) on_file(i->executable.string());
+        // stream file into pack
+        uint32_t type = 1;
+        if (!i->cover.empty()) {
+            type = 3;
+        }
+        auto out = serializeGame(*i, type);
+        // get file list and append offsets and paths
+        std::vector<std::pair<std::string, size_t>> files;
+
+
+        const size_t file_count = files.size();
+        appendValue(out, file_count);
+        for (const auto& [path, offset] : files) {
+            appendString(out, path);
+            appendValue(out, offset);
+        }
+        if (on_file) on_file(pack_name);
+    }
+
+
+    file.close();
+}*/

@@ -14,8 +14,9 @@
 #include "current_page.hpp"
 #include "pages.hpp"
 
-// TODO
-//  - streaming file exports/imports
+// Eventually
+//  - server which you can use to sync packs
+//  - beter ui
 
 static void apply_theme() {
     ImGui::StyleColorsDark();

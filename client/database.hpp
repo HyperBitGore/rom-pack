@@ -34,10 +34,16 @@ class game {
         this->pre_executable_command = pre_executable_command;
     }
     virtual ~game () = default;
-    virtual std::vector<uint8_t> serialize ();
+    virtual bool serialize (std::ostream& target);
+};
+struct file_store {
+    std::string local;
+    std::filesystem::path source;
+    size_t offset;
 };
 
 class game_blob : public game {
+    protected:
     public:
     explicit game_blob(const game& source) : game(source) {}
     using game::game;
@@ -49,15 +55,16 @@ class game_blob : public game {
         std::string pre_executable_command = {}
     ) : game(single_file, executable, name, post_executable_command, pre_executable_command) {
     }
-    std::vector<std::pair<std::string, size_t>> files;
+    std::vector<file_store> files;
     std::vector<uint8_t> data;
-    std::vector<uint8_t> serialize () override;
+    size_t size = 0;
+    bool serialize (std::ostream& target) override;
 };
 
 class game_blob_lzma : public game_blob {
     public:
     explicit game_blob_lzma(const game& source) : game_blob(source) {}
-    std::vector<uint8_t> serialize () override;
+    bool serialize (std::ostream& target) override;
 };
 
 class category {
@@ -148,6 +155,9 @@ class game_db {
         return (it != game_map.end()) ? it->second : nullptr;
     }
     static void exportPack (const std::vector<game*>& games, std::vector<category> categories, const std::string pack_name,
+                            std::atomic<float>* progress = nullptr, bool compress = false,
+                            const file_progress_callback& on_file = {});
+    static void exportPackStreaming (const std::vector<game*>& games, std::vector<category> categories, const std::string pack_name,
                             std::atomic<float>* progress = nullptr, bool compress = false,
                             const file_progress_callback& on_file = {});
 };
